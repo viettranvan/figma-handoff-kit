@@ -1,0 +1,1141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Figma Handoff Explorer</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --accent-soft: #dbeafe;
+      --accent-text: #1d4ed8;
+      --note-bg: #fefce8;
+      --note-border: #fde047;
+      --code-bg: #f1f5f9;
+      --shadow: 0 1px 3px rgba(15, 23, 42, .08);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1120;
+        --surface: #111827;
+        --surface-2: #1e293b;
+        --border: #263245;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #3b82f6;
+        --accent-soft: #1e3a5f;
+        --accent-text: #93c5fd;
+        --note-bg: #1e1b0f;
+        --note-border: #854d0e;
+        --code-bg: #0f172a;
+        --shadow: 0 1px 3px rgba(0, 0, 0, .4);
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); }
+    body { display: grid; grid-template-rows: 56px minmax(0, 1fr); overflow: hidden; }
+    header.topbar {
+      display: flex; align-items: center; gap: 12px; padding: 0 16px;
+      background: var(--surface); border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; white-space: nowrap; }
+    .pill {
+      font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent-text); white-space: nowrap;
+    }
+    select, input[type="search"], button {
+      font: inherit; font-size: 13px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--text); padding: 6px 10px;
+    }
+    button { cursor: pointer; background: var(--surface-2); font-weight: 500; }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    button.primary:hover { opacity: .92; }
+    button.active { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
+    .search-wrap { display: flex; align-items: center; gap: 6px; flex: 1; max-width: 520px; }
+    .search-wrap input { flex: 1; min-width: 120px; }
+    .topbar-right { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+
+    .workspace { display: grid; grid-template-columns: 340px minmax(0, 1fr); min-height: 0; }
+    aside.sidebar {
+      display: flex; flex-direction: column; min-height: 0;
+      background: var(--surface); border-right: 1px solid var(--border);
+    }
+    .sidebar-toolbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted);
+    }
+    .tree-scroll { flex: 1; overflow: auto; padding: 8px; }
+    .doc-group { margin-bottom: 12px; }
+    .doc-header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 6px 8px; font-size: 12px; font-weight: 700; color: var(--muted);
+      text-transform: uppercase; letter-spacing: .03em;
+    }
+    .tree-node {
+      display: flex; align-items: center; gap: 6px; width: 100%; text-align: left;
+      padding: 5px 8px; border-radius: 6px; border: 1px solid transparent; background: transparent;
+      font-size: 13px; color: var(--text);
+    }
+    .tree-node:hover { background: var(--surface-2); border-color: transparent; }
+    .tree-node.selected { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+    .tree-toggle {
+      width: 18px; height: 18px; display: inline-grid; place-items: center;
+      font-size: 10px; color: var(--muted); flex-shrink: 0; border-radius: 4px;
+    }
+    .tree-toggle:hover { background: var(--border); }
+    .node-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .node-badges { display: inline-flex; gap: 4px; font-size: 11px; color: var(--muted); flex-shrink: 0; }
+    .search-item {
+      display: block; width: 100%; text-align: left; padding: 8px 10px; margin-bottom: 6px;
+      border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+    }
+    .search-item:hover { border-color: var(--accent); }
+    .search-item strong { display: block; font-size: 13px; margin-bottom: 2px; }
+    .search-item small { display: block; color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+    .search-item p { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.4; }
+
+    main.detail { overflow: auto; padding: 20px 24px; min-height: 0; }
+    .empty-state {
+      max-width: 560px; margin: 48px auto; text-align: center; padding: 32px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    }
+    .detail-header {
+      display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
+      gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); margin-bottom: 16px;
+    }
+    .detail-header h1 { margin: 0 0 4px; font-size: 20px; }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); }
+    .meta-code { font-family: var(--mono); background: var(--surface-2); padding: 2px 6px; border-radius: 4px; }
+    .action-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+    .notes-box {
+      background: var(--note-bg); border: 1px solid var(--note-border);
+      border-radius: 10px; padding: 12px 16px; margin-bottom: 16px;
+    }
+    .notes-box h3 { margin: 0 0 8px; font-size: 13px; }
+    .note-ancestor { padding-top: 8px; margin-top: 8px; border-top: 1px dashed var(--note-border); }
+
+    .preview-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; margin-bottom: 16px; box-shadow: var(--shadow);
+    }
+    .preview-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 10px; font-size: 12px; color: var(--muted);
+    }
+    .preview-img-wrap {
+      display: flex; justify-content: center; align-items: center;
+      background: var(--surface-2); border-radius: 8px; overflow: hidden; min-height: 120px; max-height: 520px;
+    }
+    .preview-img-wrap img {
+      max-width: 100%; max-height: 520px; object-fit: contain; cursor: zoom-in; display: block;
+    }
+
+    .subtabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 14px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 16px; box-shadow: var(--shadow);
+    }
+    .markdown { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+    .markdown h1, .markdown h2, .markdown h3 { margin: 16px 0 8px; line-height: 1.3; }
+    .markdown h1 { font-size: 18px; }
+    .markdown h2 { font-size: 16px; }
+    .markdown h3 { font-size: 14px; }
+    .markdown pre {
+      background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px; overflow-x: auto; font-family: var(--mono); font-size: 12px; line-height: 1.5;
+    }
+    .markdown code {
+      font-family: var(--mono); font-size: 12px; background: var(--code-bg);
+      padding: 1px 5px; border-radius: 4px;
+    }
+    .markdown pre code { background: transparent; padding: 0; }
+    .markdown table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 13px; }
+    .markdown th, .markdown td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
+    .markdown th { background: var(--surface-2); }
+    .markdown blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--border); color: var(--muted); }
+
+    .ds-grid { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; }
+    .ds-item {
+      display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left;
+      padding: 8px 10px; margin-bottom: 4px; border-radius: 8px; border: 1px solid transparent; background: transparent;
+    }
+    .ds-item:hover { background: var(--surface-2); }
+    .ds-item.selected { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+
+    .toast {
+      position: fixed; right: 16px; bottom: 16px; padding: 10px 14px; border-radius: 8px;
+      background: #0f172a; color: #fff; font-size: 13px; box-shadow: 0 6px 20px rgba(0,0,0,.25); z-index: 50;
+    }
+    dialog.lightbox {
+      max-width: 94vw; max-height: 94vh; padding: 8px; border: 1px solid var(--border);
+      border-radius: 10px; background: var(--surface);
+    }
+    dialog.lightbox img { max-width: 90vw; max-height: 86vh; object-fit: contain; display: block; }
+    dialog.lightbox::backdrop { background: rgba(0, 0, 0, .72); }
+
+    main.detail.canvas-active { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+    .canvas-shell {
+      position: relative; flex: 1; min-height: 0; overflow: hidden; user-select: none;
+      background-color: var(--bg);
+      background-image: radial-gradient(circle, var(--border) 1px, transparent 1px);
+      background-size: 24px 24px;
+      touch-action: none;
+    }
+    .canvas-shell.light {
+      --bg: #f5f5f5;
+      --border: #cbd5e1;
+      background-image: radial-gradient(circle, var(--border) 1px, transparent 1px);
+    }
+    .canvas-shell.light .canvas-world {
+      --surface: #fff;
+      --surface-2: #e2e8f0;
+      --text: #172033;
+    }
+    .canvas-shell.light .canvas-section { background: #ffffffb3; }
+    .canvas-shell.light .canvas-toolbar > [role=status] { color: #172033; }
+    .canvas-toolbar {
+      position: absolute; top: 12px; left: 12px; right: 12px; z-index: 20;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      pointer-events: none;
+    }
+    .canvas-toolbar > * { pointer-events: auto; }
+    .canvas-bar-group {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      box-shadow: var(--shadow); font-size: 12px;
+    }
+    .canvas-bar-group select { padding: 4px 8px; font-size: 12px; max-width: 280px; }
+    .canvas-bar-group button { padding: 4px 8px; font-size: 12px; border-radius: 6px; }
+    .canvas-viewport { position: absolute; inset: 0; overflow: hidden; cursor: grab; }
+    .canvas-viewport.panning { cursor: grabbing; }
+    .canvas-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+    .canvas-section {
+      position: absolute; border: 2px solid var(--border); border-radius: 20px;
+      background: rgba(148, 163, 184, 0.06); overflow: visible;
+    }
+    .canvas-section.dragging { border-color: var(--accent); box-shadow: 0 12px 32px rgba(37, 99, 235, 0.16); }
+    .canvas-sec-head {
+      position: absolute; left: 0; top: -46px; display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 14px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border);
+      box-shadow: var(--shadow); cursor: move; white-space: nowrap; font-size: 22px; font-weight: 700;
+      color: var(--text); transform-origin: bottom left;
+    }
+    .canvas-sec-head small { font-weight: 500; color: var(--muted); font-size: 16px; }
+    .canvas-frame {
+      position: absolute; background: var(--surface); border: 2px solid var(--border);
+      border-radius: 8px; box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08); cursor: move;
+      display: flex; align-items: center; justify-content: center; overflow: visible;
+    }
+    .canvas-frame:hover { border-color: var(--accent); z-index: 4; }
+    .canvas-frame.selected { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); z-index: 5; }
+    .canvas-frame-title {
+      position: absolute; left: 0; bottom: calc(100% + 10px); max-width: 100%;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-size: 22px; font-weight: 600; color: var(--text);
+      background: var(--surface); padding: 3px 10px; border-radius: 6px;
+      border: 1px solid var(--border); pointer-events: none;
+    }
+    .canvas-world.zoom-far .canvas-frame-title { opacity: 0; }
+    .canvas-frame-body {
+      width: 100%; height: 100%; overflow: hidden; border-radius: 6px;
+      display: flex; align-items: center; justify-content: center; background: var(--surface-2);
+    }
+    .canvas-frame-body img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+    .canvas-frame-stub {
+      padding: 16px; text-align: center; color: var(--muted); font-size: 24px;
+      font-family: var(--mono); line-height: 1.4; pointer-events: none;
+    }
+    .canvas-inspector {
+      position: absolute; left: 12px; bottom: 12px; z-index: 20; max-width: min(560px, calc(100% - 210px));
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow);
+      font-size: 12px;
+    }
+    .canvas-inspector strong { font-size: 13px; }
+    .canvas-inspector button { padding: 4px 8px; font-size: 12px; border-radius: 6px; }
+    .canvas-minimap {
+      position: absolute; right: 12px; bottom: 12px; z-index: 20;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      box-shadow: var(--shadow); cursor: crosshair; display: block;
+    }
+    .canvas-hint {
+      position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 15;
+      padding: 4px 10px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border);
+      font-size: 11px; color: var(--muted); pointer-events: none; white-space: nowrap;
+    }
+
+    @media (max-width: 860px) {
+      .workspace { grid-template-columns: 1fr; grid-template-rows: 42vh 1fr; }
+      aside.sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
+      .ds-grid { grid-template-columns: 1fr; }
+      .canvas-hint, .canvas-minimap { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span>Figma Handoff Explorer</span>
+      <span id="conn-badge" class="pill">Connecting…</span>
+    </div>
+    <select id="project-select" aria-label="Project"></select>
+    <div class="search-wrap">
+      <input id="search-input" type="search" placeholder="Filter screens or press Enter to search specs…">
+      <button id="search-btn" type="button">Search specs</button>
+      <button id="clear-search" type="button" hidden>Clear</button>
+    </div>
+    <div class="topbar-right">
+      <button id="tab-screens" type="button" class="active">Screens</button>
+      <button id="tab-canvas" type="button">Canvas</button>
+      <button id="tab-ds" type="button">Design System</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="sidebar-toolbar">
+        <span id="tree-stats">Loading tree…</span>
+        <div>
+          <button id="expand-all" type="button" style="padding:2px 6px;font-size:11px">Expand</button>
+          <button id="collapse-all" type="button" style="padding:2px 6px;font-size:11px">Collapse</button>
+        </div>
+      </div>
+      <div id="tree-scroll" class="tree-scroll"></div>
+    </aside>
+
+    <main id="detail" class="detail">
+      <div class="empty-state">
+        <h2>Select a screen or section</h2>
+        <p style="color:var(--muted)">Browse pages on the left to inspect screenshots, flow notes, design specs, tokens, and copy Node IDs for your AI agent.</p>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="lightbox" class="lightbox">
+    <img id="lightbox-img" alt="Full screenshot">
+  </dialog>
+  <div id="toast" class="toast" hidden></div>
+
+  <script>
+    const CFG = __BROWSE_CONFIG_JSON__;
+    const state = {
+      projects: [],
+      project: null,
+      tree: null,
+      expanded: new Set(),
+      selectedKey: null,
+      selectedNode: null,
+      searchMode: false,
+      searchResults: null,
+      mainTab: 'screens',
+      detailTab: 'spec',
+      imageMode: 'preview',
+      activeImageUrl: null,
+      dsSummary: null,
+      dsSelected: null,
+      dsIncludeFonts: false,
+      boundsCache: new Map(),
+      imageCache: new Map(),
+      canvas: { epoch: 0 }
+    };
+
+    const $ = id => document.getElementById(id);
+    function toast(msg) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.hidden = false;
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => { el.hidden = true; }, 2200);
+    }
+    async function copyText(val, label) {
+      try {
+        await navigator.clipboard.writeText(val);
+        toast(`Copied ${label}`);
+      } catch {
+        toast('Clipboard unavailable — select and copy manually');
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function formatInline(escaped) {
+      return escaped
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    }
+
+    function renderMarkdown(raw) {
+      const text = String(raw || '').replace(/\r\n/g, '\n');
+      const codeBlocks = [];
+      const withPlaceholders = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+        const idx = codeBlocks.length;
+        codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`);
+        return `\u0000CODEBLOCK_${idx}\u0000`;
+      });
+
+      const lines = withPlaceholders.split('\n');
+      const out = [];
+      let inList = false;
+      let inTable = false;
+
+      const closeBlocks = () => {
+        if (inList) { out.push('</ul>'); inList = false; }
+        if (inTable) { out.push('</tbody></table>'); inTable = false; }
+      };
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const codeMatch = /^\u0000CODEBLOCK_(\d+)\u0000$/.exec(line.trim());
+        if (codeMatch) {
+          closeBlocks();
+          out.push(codeBlocks[Number(codeMatch[1])]);
+          continue;
+        }
+        if (!line.trim()) { closeBlocks(); continue; }
+        if (/^\|.*\|$/.test(line.trim())) {
+          if (inList) { out.push('</ul>'); inList = false; }
+          const cells = line.trim().slice(1, -1).split('|').map(c => c.trim());
+          if (cells.every(c => /^:?-{2,}:?$/.test(c))) continue;
+          if (!inTable) {
+            const next = lines[i + 1]?.trim() || '';
+            const isHeader = /^\|[\s:|-]+\|$/.test(next);
+            out.push('<table>');
+            if (isHeader) {
+              out.push('<thead><tr>' + cells.map(c => `<th>${formatInline(escapeHtml(c))}</th>`).join('') + '</tr></thead><tbody>');
+            } else {
+              out.push('<tbody><tr>' + cells.map(c => `<td>${formatInline(escapeHtml(c))}</td>`).join('') + '</tr>');
+            }
+            inTable = true;
+          } else {
+            out.push('<tr>' + cells.map(c => `<td>${formatInline(escapeHtml(c))}</td>`).join('') + '</tr>');
+          }
+          continue;
+        }
+        if (inTable) { out.push('</tbody></table>'); inTable = false; }
+
+        const h = /^(#{1,3})\s+(.*)$/.exec(line);
+        if (h) {
+          closeBlocks();
+          const lvl = h[1].length;
+          out.push(`<h${lvl}>${formatInline(escapeHtml(h[2]))}</h${lvl}>`);
+          continue;
+        }
+        if (line.startsWith('> ')) {
+          closeBlocks();
+          out.push(`<blockquote>${formatInline(escapeHtml(line.slice(2)))}</blockquote>`);
+          continue;
+        }
+        const li = /^[-*]\s+(.*)$/.exec(line);
+        if (li) {
+          if (!inList) { out.push('<ul>'); inList = true; }
+          out.push(`<li>${formatInline(escapeHtml(li[1]))}</li>`);
+          continue;
+        }
+        closeBlocks();
+        out.push(`<p>${formatInline(escapeHtml(line))}</p>`);
+      }
+      closeBlocks();
+      return out.join('\n');
+    }
+
+    async function apiJson(path) {
+      const res = await fetch(path, { headers: { 'X-Browse-Token': CFG.token } });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function loadProjects() {
+      $('conn-badge').textContent = `${CFG.mode}${CFG.target ? ' · ' + CFG.target : ''}`;
+      const data = await apiJson('/api/projects');
+      state.projects = data.projects || [];
+      const sel = $('project-select');
+      sel.replaceChildren();
+      for (const p of state.projects) {
+        const opt = document.createElement('option');
+        opt.value = p.name;
+        opt.textContent = `${p.name} (${p.totalNodes || 0} nodes)`;
+        sel.appendChild(opt);
+      }
+      if (state.projects.length) {
+        state.project = state.projects[0].name;
+        sel.value = state.project;
+        await loadTree();
+      } else {
+        $('tree-scroll').innerHTML = '<p style="padding:12px;color:var(--muted)">No projects found.</p>';
+      }
+    }
+
+    async function loadTree() {
+      if (!state.project) return;
+      $('tree-stats').textContent = 'Loading tree…';
+      state.searchMode = false;
+      state.searchResults = null;
+      $('clear-search').hidden = true;
+      const tree = await apiJson(`/api/tree?project=${encodeURIComponent(state.project)}`);
+      state.tree = tree;
+      state.expanded.clear();
+      for (const n of tree.nodes || []) {
+        if (n.depth === 0) state.expanded.add(`${n.documentId}:${n.nodeId}`);
+      }
+      renderSidebar();
+      if (state.mainTab === 'ds') await loadDesignSystem();
+      else if (state.mainTab === 'canvas') await openCanvas();
+    }
+
+    function buildTreeModel(nodes, filterText) {
+      const filter = filterText.trim().toLowerCase();
+      const byDoc = new Map();
+      for (const n of nodes) {
+        if (!byDoc.has(n.documentId)) byDoc.set(n.documentId, { id: n.documentId, name: n.documentName || n.documentId, platform: n.platform, items: [] });
+        byDoc.get(n.documentId).items.push(n);
+      }
+      const docs = [];
+      for (const doc of byDoc.values()) {
+        const byPath = new Map();
+        const children = new Map();
+        for (const n of doc.items) {
+          byPath.set(n.path, n);
+          children.set(n.path, []);
+        }
+        const roots = [];
+        for (const n of doc.items) {
+          const slash = n.path.lastIndexOf('/');
+          const parentPath = slash > 0 ? n.path.slice(0, slash) : null;
+          if (parentPath && children.has(parentPath)) children.get(parentPath).push(n);
+          else roots.push(n);
+        }
+        const matches = new Set();
+        if (filter) {
+          const visitMatch = node => {
+            const selfHit = node.name.toLowerCase().includes(filter) || node.nodeId.toLowerCase().includes(filter) || node.path.toLowerCase().includes(filter);
+            let childHit = false;
+            for (const ch of children.get(node.path) || []) if (visitMatch(ch)) childHit = true;
+            if (selfHit || childHit) { matches.add(node.path); return true; }
+            return false;
+          };
+          roots.forEach(visitMatch);
+        }
+        docs.push({ ...doc, roots, children, matches, filterActive: Boolean(filter) });
+      }
+      return docs;
+    }
+
+    function renderSidebar() {
+      const container = $('tree-scroll');
+      container.replaceChildren();
+      if (state.searchMode && state.searchResults) {
+        const hits = state.searchResults.matches || [];
+        $('tree-stats').textContent = `${hits.length} search match(es)`;
+        if (!hits.length) {
+          container.innerHTML = '<p style="padding:12px;color:var(--muted)">No matching specs or notes.</p>';
+          return;
+        }
+        for (const hit of hits) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'search-item';
+          btn.innerHTML = `<strong>${escapeHtml(hit.name || hit.path)}</strong><small>${escapeHtml(hit.file)} · ${escapeHtml(hit.nodeId || '')} · ${escapeHtml(hit.platform || 'web')}</small><p>${escapeHtml(hit.snippet || '')}</p>`;
+          btn.onclick = () => selectNode({
+            project: state.project,
+            documentId: hit.documentId,
+            nodeId: hit.nodeId,
+            path: hit.path,
+            name: hit.name,
+            platform: hit.platform
+          });
+          container.appendChild(btn);
+        }
+        return;
+      }
+
+      if (!state.tree) return;
+      const filterText = $('search-input').value || '';
+      const docs = buildTreeModel(state.tree.nodes || [], filterText);
+      $('tree-stats').textContent = `${state.tree.nodes.length} of ${state.tree.totalMatched} nodes`;
+
+      for (const doc of docs) {
+        const group = document.createElement('div');
+        group.className = 'doc-group';
+        const hdr = document.createElement('div');
+        hdr.className = 'doc-header';
+        hdr.innerHTML = `<span>${escapeHtml(doc.name)}</span><span class="pill">${escapeHtml(doc.platform || 'web')}</span>`;
+        group.appendChild(hdr);
+
+        const renderBranch = (node, level) => {
+          if (doc.filterActive && !doc.matches.has(node.path)) return;
+          const kids = doc.children.get(node.path) || [];
+          const hasKids = kids.some(k => !doc.filterActive || doc.matches.has(k.path));
+          const key = `${node.documentId}:${node.nodeId || node.path}`;
+          const isOpen = doc.filterActive || state.expanded.has(key);
+
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'tree-node' + (state.selectedKey === key ? ' selected' : '');
+          row.style.paddingLeft = `${8 + level * 14}px`;
+
+          const toggle = document.createElement('span');
+          toggle.className = 'tree-toggle';
+          toggle.textContent = hasKids ? (isOpen ? '▾' : '▸') : '•';
+          if (hasKids) {
+            toggle.onclick = e => {
+              e.stopPropagation();
+              if (state.expanded.has(key)) state.expanded.delete(key);
+              else state.expanded.add(key);
+              renderSidebar();
+            };
+          }
+
+          const icon = document.createElement('span');
+          icon.textContent = node.hasSpec ? '🖼️' : hasKids ? '📁' : '📄';
+
+          const label = document.createElement('span');
+          label.className = 'node-label';
+          label.textContent = node.name;
+          label.title = `${node.name} (${node.nodeId || node.path})`;
+
+          const badges = document.createElement('span');
+          badges.className = 'node-badges';
+          if (node.hasFlowNotes) badges.textContent = '📝';
+
+          row.append(toggle, icon, label, badges);
+          row.onclick = () => {
+            if (hasKids && !node.hasSpec && !state.expanded.has(key)) state.expanded.add(key);
+            if (state.mainTab === 'canvas') openCanvasForNode(node);
+            else selectNode(node);
+          };
+          group.appendChild(row);
+
+          if (hasKids && isOpen) {
+            for (const child of kids) renderBranch(child, level + 1);
+          }
+        };
+
+        for (const rootNode of doc.roots) renderBranch(rootNode, 0);
+        container.appendChild(group);
+      }
+    }
+
+    function setMainTab(tab) {
+      state.mainTab = tab;
+      $('tab-screens').classList.toggle('active', tab === 'screens');
+      $('tab-canvas').classList.toggle('active', tab === 'canvas');
+      $('tab-ds').classList.toggle('active', tab === 'ds');
+      $('detail').classList.toggle('canvas-active', tab === 'canvas');
+    }
+
+    async function selectNode(node) {
+      setMainTab('screens');
+
+      const key = `${node.documentId}:${node.nodeId || node.path}`;
+      state.selectedKey = key;
+      state.selectedNode = node;
+      state.imageMode = 'preview';
+      renderSidebar();
+
+      $('detail').innerHTML = '<div class="empty-state"><p>Loading frame details…</p></div>';
+      try {
+        const params = new URLSearchParams({
+          project: state.project,
+          path_or_id: node.path || node.nodeId,
+          ...(node.documentId ? { document: node.documentId } : {}),
+          include_json: '1'
+        });
+        const data = await apiJson(`/api/frame?${params}`);
+        if (state.mainTab === "screens" && state.selectedKey === key) renderNodeDetail(node, data);
+      } catch (err) {
+        $('detail').innerHTML = `<div class="empty-state"><h3>Failed to load node</h3><p style="color:var(--muted)">${escapeHtml(err.message)}</p></div>`;
+      }
+    }
+
+    async function loadNodeImage(node, mode) {
+      if (state.activeImageUrl) {
+        URL.revokeObjectURL(state.activeImageUrl);
+        state.activeImageUrl = null;
+      }
+      const imgWrap = $('preview-img-wrap');
+      if (!imgWrap) return;
+      imgWrap.innerHTML = '<span style="color:var(--muted);font-size:13px">Loading screenshot…</span>';
+      const params = new URLSearchParams({
+        project: state.project,
+        path_or_id: node.path || node.nodeId,
+        ...(node.documentId ? { document: node.documentId } : {}),
+        mode
+      });
+      const res = await fetch(`/api/frame/image?${params}`, { headers: { 'X-Browse-Token': CFG.token } });
+      if (!res.ok) {
+        imgWrap.innerHTML = '<span style="color:var(--muted);font-size:13px">No screenshot in this folder.</span>';
+        return;
+      }
+      const note = res.headers.get('X-Screenshot-Note');
+      if (note && $('preview-note')) $('preview-note').textContent = note;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      state.activeImageUrl = url;
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = node.name || 'Screenshot';
+      img.onclick = () => {
+        $('lightbox-img').src = url;
+        $('lightbox').showModal();
+      };
+      imgWrap.replaceChildren(img);
+    }
+
+    function renderNodeDetail(node, data) {
+      const meta = data.metadata || {};
+      const nodeId = meta.nodeId || node.nodeId || '';
+      const notes = data.flowNotes || {};
+      const hasNotes = Boolean(notes.flowNotes || (notes.ancestorNotes && notes.ancestorNotes.length));
+      const hasScreenshot = (meta.availableFiles || []).some(f => /^screenshot\./i.test(f));
+
+      const detail = $('detail');
+      detail.innerHTML = '';
+
+      const header = document.createElement('div');
+      header.className = 'detail-header';
+      header.innerHTML = `
+        <div>
+          <h1>${escapeHtml(meta.name || node.name)}</h1>
+          <div class="meta-row">
+            <span class="pill">${escapeHtml(meta.project || state.project)}</span>
+            ${meta.document ? `<span>${escapeHtml(meta.document)}</span>` : ''}
+            ${nodeId ? `<span class="meta-code">Node ${escapeHtml(nodeId)}</span>` : ''}
+            <span class="meta-code">${escapeHtml(meta.path || node.path)}</span>
+          </div>
+        </div>
+        <div class="action-bar">
+          ${nodeId ? `<button id="btn-copy-id" class="primary" type="button">Copy Node ID (${escapeHtml(nodeId)})</button>` : ''}
+          ${nodeId ? `<button id="btn-copy-prompt" type="button">Copy AI Prompt</button>` : ''}
+          <button id="btn-open-canvas" type="button">Open in Canvas</button>
+          <button id="btn-copy-path" type="button">Copy Path</button>
+        </div>
+      `;
+      detail.appendChild(header);
+
+      if (nodeId) {
+        $('btn-copy-id').onclick = () => copyText(nodeId, `Node ID ${nodeId}`);
+        $('btn-copy-prompt').onclick = () => copyText(`Implement Figma frame ${nodeId} (project: ${state.project}) using figma-handoff MCP (get_frame + get_flow_notes).`, 'agent prompt');
+      }
+      $('btn-open-canvas').onclick = () => openCanvasForNode(node);
+      $('btn-copy-path').onclick = () => copyText(meta.path || node.path, 'export path');
+
+      if (hasNotes) {
+        const box = document.createElement('section');
+        box.className = 'notes-box';
+        const parts = ['<h3>Flow Notes</h3>'];
+        if (notes.flowNotes) {
+          parts.push(`<div class="markdown">${renderMarkdown(notes.flowNotes)}</div>`);
+        }
+        for (const anc of notes.ancestorNotes || []) {
+          parts.push(`<div class="note-ancestor"><strong>From ${escapeHtml(anc.name)} (${escapeHtml(anc.nodeId || '')}):</strong><div class="markdown">${renderMarkdown(anc.content)}</div></div>`);
+        }
+        box.innerHTML = parts.join('');
+        detail.appendChild(box);
+      }
+
+      if (hasScreenshot) {
+        const card = document.createElement('section');
+        card.className = 'preview-card';
+        card.innerHTML = `
+          <div class="preview-bar">
+            <span>Screenshot ${meta.originalScreenshot ? `· Original ${escapeHtml(meta.originalScreenshot)}` : ''} <span id="preview-note"></span></span>
+            <div>
+              <button id="btn-img-preview" type="button" class="active">Preview (JPEG)</button>
+              <button id="btn-img-original" type="button">Original</button>
+            </div>
+          </div>
+          <div id="preview-img-wrap" class="preview-img-wrap"></div>
+        `;
+        detail.appendChild(card);
+        $('btn-img-preview').onclick = () => {
+          $('btn-img-preview').classList.add('active');
+          $('btn-img-original').classList.remove('active');
+          loadNodeImage(node, 'preview');
+        };
+        $('btn-img-original').onclick = () => {
+          $('btn-img-original').classList.add('active');
+          $('btn-img-preview').classList.remove('active');
+          loadNodeImage(node, 'original');
+        };
+        loadNodeImage(node, 'preview');
+      }
+
+      const subtabs = document.createElement('div');
+      subtabs.className = 'subtabs';
+      const tabs = [
+        { id: 'spec', label: 'Spec (spec.md)' },
+        { id: 'json', label: 'Tokens & Components (JSON)' },
+        { id: 'raw', label: 'Raw Markdown' },
+        { id: 'files', label: `Files (${(meta.availableFiles || []).length})` }
+      ];
+      for (const t of tabs) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = t.label;
+        if (state.detailTab === t.id) btn.classList.add('active');
+        btn.onclick = () => { state.detailTab = t.id; renderNodeDetail(node, data); };
+        subtabs.appendChild(btn);
+      }
+      detail.appendChild(subtabs);
+
+      const contentCard = document.createElement('section');
+      contentCard.className = 'card';
+      if (state.detailTab === 'spec') {
+        contentCard.innerHTML = data.specMd
+          ? `${meta.specNote ? `<p style="color:var(--muted);font-size:12px">${escapeHtml(meta.specNote)}</p>` : ''}<div class="markdown">${renderMarkdown(data.specMd)}</div>`
+          : '<p style="color:var(--muted)">No <code>spec.md</code> in this folder (section or container node).</p>';
+      } else if (state.detailTab === 'json') {
+        contentCard.innerHTML = data.jsonData
+          ? `<div class="markdown"><pre><code>${escapeHtml(JSON.stringify(data.jsonData, null, 2))}</code></pre></div>`
+          : '<p style="color:var(--muted)">No JSON spec files in this folder.</p>';
+      } else if (state.detailTab === 'raw') {
+        contentCard.innerHTML = data.specMd
+          ? `<div class="markdown"><pre><code>${escapeHtml(data.specMd)}</code></pre></div>`
+          : '<p style="color:var(--muted)">No raw markdown available.</p>';
+      } else {
+        contentCard.innerHTML = `<ul style="margin:0;padding-left:18px;font-family:var(--mono);font-size:13px">${(meta.availableFiles || []).map(f => `<li>${escapeHtml(f)}</li>`).join('') || '<li>none</li>'}</ul>`;
+      }
+      detail.appendChild(contentCard);
+    }
+
+    async function loadDesignSystem(componentName = null) {
+      if (!state.project) return;
+      const detail = $('detail');
+      if (!state.dsSummary || state.dsSummary.project !== state.project || state.dsIncludeFonts) {
+        const params = new URLSearchParams({
+          project: state.project,
+          limit: '500',
+          ...(state.dsIncludeFonts ? { include_fonts: '1' } : {})
+        });
+        state.dsSummary = await apiJson(`/api/design-system?${params}`);
+      }
+      if (componentName) {
+        const params = new URLSearchParams({ project: state.project, component: componentName });
+        state.dsSelected = await apiJson(`/api/design-system?${params}`);
+      }
+
+      const summary = state.dsSummary;
+      const comps = summary.components || [];
+      detail.innerHTML = `
+        <div class="detail-header">
+          <div>
+            <h1>Design System · ${escapeHtml(state.project)}</h1>
+            <div class="meta-row"><span>${comps.length} component(s)</span></div>
+          </div>
+          <div class="action-bar">
+            <button id="btn-fonts" type="button">${state.dsIncludeFonts ? 'Hide' : 'Show'} FONTS_SETUP.md</button>
+          </div>
+        </div>
+        ${state.dsIncludeFonts && summary.fontsSetup ? `<section class="card" style="margin-bottom:16px"><div class="markdown">${renderMarkdown(summary.fontsSetup)}</div></section>` : ''}
+        <div class="ds-grid">
+          <div class="card" id="ds-list" style="max-height:68vh;overflow:auto"></div>
+          <div class="card" id="ds-detail"><p style="color:var(--muted)">Select a component to inspect variants, sample snippets, and screens.</p></div>
+        </div>
+      `;
+      $('btn-fonts').onclick = () => { state.dsIncludeFonts = !state.dsIncludeFonts; loadDesignSystem(componentName); };
+
+      const listEl = $('ds-list');
+      if (!comps.length) {
+        listEl.innerHTML = '<p style="color:var(--muted)">No DESIGN_SYSTEM_CATALOG.json found for this project.</p>';
+        return;
+      }
+      for (const c of comps) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ds-item' + (componentName === c.name ? ' selected' : '');
+        b.innerHTML = `<span>${escapeHtml(c.name)}</span><span class="pill">${escapeHtml(c.totalUsageCount || 0)}</span>`;
+        b.onclick = () => loadDesignSystem(c.name);
+        listEl.appendChild(b);
+      }
+
+      if (state.dsSelected?.components?.length) {
+        const comp = state.dsSelected.components[0];
+        const dsDet = $('ds-detail');
+        dsDet.innerHTML = `
+          <h2 style="margin-top:0">${escapeHtml(comp.name || comp.componentSet)}</h2>
+          <p>${escapeHtml(comp.description || '')}</p>
+          ${comp.reuseRules ? `<p class="notes-box">${escapeHtml(comp.reuseRules)}</p>` : ''}
+          <h3>Sample Snippets</h3>
+          <div class="markdown">${(comp.sampleSnippets || []).map(s => `<pre><code>${escapeHtml(s)}</code></pre>`).join('') || '<p>None</p>'}</div>
+          <h3>Variants (${(comp.variantsEncountered || []).length})</h3>
+          <div class="markdown"><pre><code>${escapeHtml(JSON.stringify(comp.variantsEncountered || [], null, 2))}</code></pre></div>
+          <h3>Screens Used In (${(comp.screensUsedIn || []).length})</h3>
+          <ul id="ds-screens" style="padding-left:18px"></ul>
+        `;
+        const ul = $('ds-screens');
+        for (const screenPath of comp.screensUsedIn || []) {
+          const li = document.createElement('li');
+          const a = document.createElement('button');
+          a.type = 'button';
+          a.style.cssText = 'border:0;background:transparent;color:var(--accent-text);padding:2px 0;text-align:left';
+          a.textContent = screenPath;
+          const matched = (state.tree?.nodes || []).find(n => n.path === screenPath);
+          a.onclick = () => selectNode(matched || { project: state.project, documentId: '', path: screenPath, name: screenPath.split('/').pop() });
+          li.appendChild(a);
+          ul.appendChild(li);
+        }
+      }
+    }
+
+    async function runFullSearch() {
+      const q = $('search-input').value.trim();
+      if (!q || !state.project) return;
+      $('tree-stats').textContent = 'Searching specs…';
+      state.searchMode = true;
+      $('clear-search').hidden = false;
+      state.searchResults = await apiJson(`/api/search?project=${encodeURIComponent(state.project)}&query=${encodeURIComponent(q)}&limit=50`);
+      renderSidebar();
+    }
+
+    function openCanvasForNode(node) {
+      const nodes = state.tree?.nodes || [];
+      const scope = node.hasSpec
+        ? nodes.find(n => n.documentId === node.documentId && n.path === node.path.slice(0, node.path.lastIndexOf('/')))
+        : node;
+      return openCanvas(scope || node);
+    }
+
+    async function openCanvas(scope) {
+      setMainTab('canvas');
+      const epoch = ++state.canvas.epoch;
+      const project = state.project;
+      const detail = $('detail');
+      const nodes = (state.tree?.nodes || []).filter(n => n.exists !== false);
+      const frames = nodes.filter(n => n.hasSpec && (!scope ||
+        (n.documentId === scope.documentId && (n.path === scope.path || n.path.startsWith(scope.path + '/')))));
+      detail.innerHTML = '<div class="canvas-shell"><div class="canvas-viewport" aria-label="Design canvas"><div class="canvas-world"></div></div><div class="canvas-toolbar"><div class="canvas-bar-group"><select aria-label="Canvas scope"></select><select aria-label="Canvas background"><option value="dark">Dark canvas</option><option value="light">Light canvas</option></select><button type="button" aria-label="Zoom out">−</button><button type="button" aria-label="Zoom in">+</button><button type="button">Fit</button><button type="button">Reset layout</button></div><span role="status"></span></div></div>';
+      const viewport = detail.querySelector('.canvas-viewport');
+      const world = detail.querySelector('.canvas-world');
+      const status = detail.querySelector('[role=status]');
+      const select = detail.querySelector('[aria-label="Canvas scope"]');
+      const background = detail.querySelector('[aria-label="Canvas background"]');
+      const shell = detail.querySelector('.canvas-shell');
+      try { background.value = localStorage.getItem('fhk-canvas-background') === 'light' ? 'light' : 'dark'; } catch {}
+      const applyBackground = () => shell.classList.toggle('light', background.value === 'light');
+      applyBackground();
+      background.onchange = () => {
+        applyBackground();
+        try { localStorage.setItem('fhk-canvas-background', background.value); } catch {}
+      };
+      const scopes = nodes.filter(n => !n.hasSpec && n.childCount > 0);
+      select.add(new Option('All exported sections', ''));
+      scopes.forEach((n, i) => select.add(new Option(n.name, String(i))));
+      const scopeIndex = scopes.indexOf(scope);
+      select.value = scopeIndex < 0 ? '' : String(scopeIndex);
+      select.onchange = () => openCanvas(select.value === '' ? undefined : scopes[Number(select.value)]);
+      if (!frames.length) { status.textContent = 'No exported screens in this scope.'; return; }
+      status.textContent = 'Loading screen positions…';
+      const params = node => new URLSearchParams({project, document:node.documentId, path_or_id:node.path});
+      const live = () => state.canvas.epoch === epoch && state.mainTab === 'canvas' && state.project === project;
+      let index = 0;
+      const bounds = new Map();
+      await Promise.all(Array.from({length:Math.min(4, frames.length)}, async () => {
+        while (live() && index < frames.length) {
+          const node = frames[index++];
+          try { bounds.set(node, (await apiJson('/api/frame/bounds?' + params(node))).bounds); }
+          catch { bounds.set(node, null); }
+        }
+      }));
+      if (!live()) return;
+
+      const groups = new Map(), cards = [];
+      for (const node of frames) {
+        const parent = node.path.slice(0, node.path.lastIndexOf('/'));
+        const key = node.documentId + ':' + parent;
+        if (!groups.has(key)) groups.set(key, {nodes:[], parent, documentId:node.documentId});
+        groups.get(key).nodes.push(node);
+      }
+      const storageKey = 'fhk-canvas:' + JSON.stringify([project, scope?.documentId, scope?.path]);
+      let offsets = {};
+      try { offsets = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
+      let maxX = 1, maxY = 1, left = 0, top = 0, rowHeight = 0;
+      const place = (el,x,y,w,h) => Object.assign(el.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
+      function drag(el, handle, key, x, y) {
+        const offset = offsets[key];
+        let dx = Number.isFinite(offset?.x) ? offset.x : 0;
+        let dy = Number.isFinite(offset?.y) ? offset.y : 0;
+        const paint = () => { el.style.left = x+dx+'px'; el.style.top = y+dy+'px'; };
+        paint();
+        handle.onpointerdown = event => {
+          if (event.button !== 0 || (space && handle !== el)) return;
+          event.stopPropagation();
+          const startX = event.clientX, startY = event.clientY, oldX = dx, oldY = dy;
+          handle.setPointerCapture(event.pointerId);
+          handle.onpointermove = move => { dx = oldX+(move.clientX-startX)/zoom; dy = oldY+(move.clientY-startY)/zoom; paint(); schedule(); };
+          handle.onlostpointercapture = () => {
+            handle.onpointermove = null;
+            offsets[key] = {x:dx,y:dy};
+            try { localStorage.setItem(storageKey, JSON.stringify(offsets)); } catch {}
+          };
+        };
+      }
+      let zoom = 0.16, panX = 30, panY = 60, space = false;
+      let pending = 0, raf = 0;
+      function schedule() {
+        if (!raf) raf = requestAnimationFrame(() => { raf = 0; loadVisible(); });
+      }
+      function loadVisible() {
+        if (!live()) return;
+        const area = viewport.getBoundingClientRect();
+        for (const {node, card} of cards) {
+          if (pending >= 4) break;
+          const r = card.getBoundingClientRect();
+          if (card.dataset.image || Math.max(r.width, r.height) < 48 || r.right < area.left || r.bottom < area.top || r.left > area.right || r.top > area.bottom) continue;
+          card.dataset.image = 'loading';
+          pending++;
+          fetch('/api/frame/image?' + params(node), {headers:{'X-Browse-Token':CFG.token}})
+            .then(r => { if (!r.ok) throw new Error('Preview unavailable'); return r.blob(); })
+            .then(blob => {
+              if (!live()) return;
+              const img = document.createElement('img');
+              const url = URL.createObjectURL(blob);
+              img.onload = img.onerror = () => URL.revokeObjectURL(url);
+              img.alt = '';
+              img.src = url;
+              card.querySelector('.canvas-frame-body').append(img);
+            }).catch(() => {}).finally(() => { pending--; schedule(); });
+        }
+      }
+      let fallback = 0;
+      for (const [key, group] of groups) {
+        const positioned = group.nodes.map(node => {
+          const b = bounds.get(node);
+          if (b) return {node,...b};
+          fallback++;
+          return {node,x:0,y:0,width:1440,height:960,missing:true};
+        });
+        const minX = Math.min(...positioned.map(n => n.x)), minY = Math.min(...positioned.map(n => n.y));
+        const right = Math.max(...positioned.map(n => n.x+n.width));
+        let bottom = Math.max(...positioned.map(n => n.y+n.height));
+        for (const n of positioned.filter(n => n.missing)) { n.x=minX; n.y=bottom+80; bottom=n.y+n.height; }
+        const width = right-minX+100, height = bottom-minY+130;
+        if (left && left+width > 10000) { left=0; top+=rowHeight+140; rowHeight=0; }
+        const section = document.createElement('section');
+        section.className = 'canvas-section';
+        const head = document.createElement('div');
+        head.className = 'canvas-sec-head';
+        head.textContent = nodes.find(n => n.documentId === group.documentId && n.path === group.parent)?.name || group.parent.split('/').at(-1);
+        section.append(head);
+        world.append(section);
+        place(section,left,top,width,height);
+        drag(section,head,'section:'+key,left,top);
+        for (const {node,x,y,width:w,height:h} of positioned) {
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'canvas-frame';
+          const title = document.createElement('span');
+          title.className = 'canvas-frame-title';
+          title.textContent = node.name;
+          const body = document.createElement('span');
+          body.className = 'canvas-frame-body';
+          card.append(title,body);
+          section.append(card);
+          card.onclick = event => { if (event.detail === 0) selectNode(node); };
+          card.ondblclick = () => selectNode(node);
+          place(card,x-minX+50,y-minY+80,w,h);
+          drag(card,title,'frame:'+node.documentId+':'+node.path,x-minX+50,y-minY+80);
+          cards.push({node,card});
+        }
+        maxX = Math.max(maxX,left+width); maxY = Math.max(maxY,top+height);
+        left+=width+140; rowHeight=Math.max(rowHeight,height);
+      }
+      const paint = () => { world.style.transform = `translate(${panX}px,${panY}px) scale(${zoom})`; schedule(); };
+      const fit = () => { zoom = Math.max(0.015, Math.min(0.35,(viewport.clientWidth-60)/maxX,(viewport.clientHeight-100)/maxY)); panX=30; panY=68; paint(); };
+      const zoomAt = (factor,x,y) => {
+        const next = Math.max(0.015, Math.min(2, zoom*factor));
+        panX=x-(x-panX)*next/zoom; panY=y-(y-panY)*next/zoom; zoom=next; paint();
+      };
+      const buttons = detail.querySelectorAll('.canvas-toolbar button');
+      buttons[0].onclick = () => zoomAt(0.8,viewport.clientWidth/2,viewport.clientHeight/2);
+      buttons[1].onclick = () => zoomAt(1.25,viewport.clientWidth/2,viewport.clientHeight/2);
+      buttons[2].onclick = fit;
+      buttons[3].onclick = () => { try { localStorage.removeItem(storageKey); } catch {} openCanvas(scope); };
+      viewport.onwheel = event => {
+        event.preventDefault();
+        const r = viewport.getBoundingClientRect();
+        if (event.ctrlKey || event.metaKey) zoomAt(Math.exp(-event.deltaY/240),event.clientX-r.left,event.clientY-r.top);
+        else { panX-=event.deltaX; panY-=event.deltaY; paint(); }
+      };
+      viewport.tabIndex = 0;
+      viewport.onkeydown = event => { if (event.code === 'Space' && event.target === viewport) { event.preventDefault(); space=true; } };
+      viewport.onkeyup = viewport.onblur = () => { space=false; };
+      viewport.onpointerdown = event => {
+        if (event.button !== 0 || (!space && event.target.closest('.canvas-frame, .canvas-sec-head'))) return;
+        viewport.focus();
+        viewport.setPointerCapture(event.pointerId);
+        viewport.onpointermove = move => { panX+=move.movementX; panY+=move.movementY; paint(); };
+        viewport.onlostpointercapture = () => { viewport.onpointermove = null; };
+      };
+      status.textContent = fallback ? `${fallback} screens have estimated positions` : 'Double-click a screen to open details';
+      fit();
+    }
+
+    $('project-select').onchange = async e => {
+      state.project = e.target.value;
+      state.selectedKey = null;
+      state.selectedNode = null;
+      state.dsSummary = null;
+      state.dsSelected = null;
+      await loadTree();
+    };
+    $('search-input').addEventListener('input', () => {
+      if (!state.searchMode) renderSidebar();
+    });
+    $('search-input').addEventListener('keydown', e => {
+      if (e.key === 'Enter') runFullSearch();
+    });
+    $('search-btn').onclick = runFullSearch;
+    $('clear-search').onclick = () => {
+      $('search-input').value = '';
+      state.searchMode = false;
+      state.searchResults = null;
+      $('clear-search').hidden = true;
+      renderSidebar();
+    };
+    $('expand-all').onclick = () => {
+      for (const n of state.tree?.nodes || []) state.expanded.add(`${n.documentId}:${n.nodeId}`);
+      renderSidebar();
+    };
+    $('collapse-all').onclick = () => {
+      state.expanded.clear();
+      renderSidebar();
+    };
+    $('tab-screens').onclick = () => {
+      setMainTab('screens');
+      if (state.selectedNode) selectNode(state.selectedNode);
+      else $('detail').textContent = 'Select a screen in the sidebar.';
+    };
+    $('tab-canvas').onclick = () => state.selectedNode ? openCanvasForNode(state.selectedNode) : openCanvas();
+    $('tab-ds').onclick = () => {
+      setMainTab('ds');
+      loadDesignSystem();
+    };
+    $('lightbox').onclick = () => $('lightbox').close();
+
+    loadProjects().catch(err => {
+      $('conn-badge').textContent = 'Connection error';
+      $('detail').innerHTML = `<div class="empty-state"><h2>Could not load projects</h2><p style="color:var(--muted)">${escapeHtml(err.message)}</p></div>`;
+    });
+  </script>
+</body>
+</html>

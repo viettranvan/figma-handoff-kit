@@ -9,12 +9,14 @@ import {
   addReader,
   lintReadersFile,
   parseScopes,
+  readConfiguredProjectNames,
   revokeReader,
   setReaderScope,
   verifyPublicKey
 } from '../bin/readers.js';
 import {
   buildMcpClientSnippets,
+  displayHomePath,
   mergeClaudeJsonConfig,
   testSshMcpConnection,
   upsertCodexTomlBlock,
@@ -88,6 +90,11 @@ test('readers add, set-scope, revoke, lint and strict injection checks', () => {
     const lintCli = spawnSync(process.execPath, [cli, 'readers', 'lint', '--file', authFile], { encoding: 'utf8' });
     assert.equal(lintCli.status, 1);
 
+    // readConfiguredProjectNames extracts valid project names for interactive scope picker
+    const mcpCfg = join(dir, 'mcp.json');
+    writeFileSync(mcpCfg, JSON.stringify({ projects: [{ name: 'web', dir: '/a' }, { name: 'mobile', dir: '/b' }, { name: '../bad', dir: '/c' }] }));
+    assert.deepEqual(readConfiguredProjectNames(mcpCfg), ['web', 'mobile']);
+
     // Fix file and verify unsafe permissions are flagged
     writeFileSync(authFile, res2.line + '\n');
     chmodSync(authFile, 0o666);
@@ -128,6 +135,19 @@ test('connect validates hosts, updates ssh/claude/codex configs idempotently, an
   assert.equal((twice.match(/Host figma-handoff-vps/g) || []).length, 1);
   assert.match(twice, /HostName figma2\.example\.com/);
   assert.match(twice, /Port 2222/);
+
+  // Windows IdentityFile uses forward slashes and displayHomePath uses %USERPROFILE%
+  const winBlock = upsertSshConfigBlock('', {
+    alias: 'figma-handoff-vps',
+    host: 'figma.example.com',
+    user: 'figma-reader',
+    port: 2222,
+    keyPath: 'C:\\Users\\Alice Smith\\.ssh\\figma_handoff_ed25519',
+    platform: 'win32'
+  });
+  assert.match(winBlock, /IdentityFile "C:\/Users\/Alice Smith\/\.ssh\/figma_handoff_ed25519"/);
+  assert.equal(displayHomePath('C:\\Users\\Alice\\.ssh\\id', 'C:\\Users\\Alice', 'win32'), '%USERPROFILE%\\.ssh\\id');
+  assert.equal(displayHomePath('/Users/alice/.ssh/id', '/Users/alice', 'darwin'), '~/.ssh/id');
 
   // Claude JSON merge preserves existing servers
   const snippets = buildMcpClientSnippets({

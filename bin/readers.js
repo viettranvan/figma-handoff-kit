@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { confirm, intro, isCancel, log, outro, select, text } from '@clack/prompts';
 
 export const ALLOWED_KEY_TYPES = new Set([
   'ssh-ed25519',
@@ -347,25 +348,103 @@ function parseReadersArgs(args) {
   return { subcommand: positional[0], target: positional[1], positional, opts };
 }
 
+export function readConfiguredProjectNames(configPath) {
+  if (!configPath || !existsSync(configPath)) return [];
+  try {
+    const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+    if (Array.isArray(raw?.projects)) {
+      return raw.projects.map(p => p?.name).filter(n => typeof n === 'string' && SCOPE_TOKEN_RE.test(n));
+    }
+    if (raw?.projects && typeof raw.projects === 'object') {
+      return Object.keys(raw.projects).filter(n => SCOPE_TOKEN_RE.test(n));
+    }
+  } catch { /* ignore unreadable config when building prompt choices */ }
+  return [];
+}
+
+function answer(value) {
+  if (isCancel(value)) throw new Error('Cancelled.');
+  return value;
+}
+
+async function promptScope(configPath) {
+  const projects = readConfiguredProjectNames(configPath);
+  const choice = answer(await select({
+    message: 'Project access scope',
+    options: [
+      { value: 'all', label: 'all (all current & future projects)', hint: 'recommended' },
+      ...projects.map(name => ({ value: name, label: `${name} only` })),
+      { value: '__custom__', label: 'Custom (comma-separated projects)' }
+    ]
+  }));
+  if (choice !== '__custom__') return choice;
+  return answer(await text({
+    message: 'Project scopes (comma-separated, e.g. web,mobile)',
+    placeholder: projects.join(',') || 'web,mobile',
+    validate: value => {
+      try { parseScopes(value); } catch (e) { return e.message; }
+    }
+  }));
+}
+
+async function promptExistingReader(opts, message) {
+  const lint = lintReadersFile(opts.file, opts);
+  if (!lint.ok) throw new Error(`Existing file failed lint checks:\n${lint.errors.join('\n')}`);
+  if (!lint.entries.length) throw new Error(`No readers configured in ${opts.file}.`);
+  return answer(await select({
+    message,
+    options: lint.entries.map(entry => ({
+      value: entry.name,
+      label: entry.name,
+      hint: `scope=${entry.scope}  ${entry.fingerprint || ''}`
+    }))
+  }));
+}
+
 export async function runReaders(args) {
-  const { subcommand, target, positional, opts } = parseReadersArgs(args);
-  if (!subcommand || positional.length > 2) {
+  const { subcommand: initialSub, target: initialTarget, positional, opts } = parseReadersArgs(args);
+  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  if (positional.length > 2 || (!initialSub && !interactive)) {
     throw new Error('Usage: figma-handoff readers <list|add|set-scope|revoke|lint> ...');
   }
+
+  let subcommand = initialSub;
+  let target = initialTarget;
+  let startedUi = false;
+  if (!subcommand) {
+    startedUi = true;
+    intro('Figma Handoff Kit · Reader Key Manager');
+    subcommand = answer(await select({
+      message: 'What would you like to do?',
+      options: [
+        { value: 'add', label: 'Add / approve teammate SSH key' },
+        { value: 'list', label: 'List configured readers' },
+        { value: 'set-scope', label: 'Change reader project scope' },
+        { value: 'revoke', label: 'Revoke teammate access' },
+        { value: 'lint', label: 'Verify authorized keys file (lint)' }
+      ]
+    }));
+  }
+
   if (subcommand === 'list') {
     if (target) throw new Error('Usage: figma-handoff readers list [--file <path>]');
     const result = lintReadersFile(opts.file, opts);
     if (!result.entries.length) {
-      console.log(`No readers configured in ${opts.file}.`);
+      if (startedUi) log.info(`No readers configured in ${opts.file}.`);
+      else console.log(`No readers configured in ${opts.file}.`);
     } else {
       for (const entry of result.entries) {
         const fromText = entry.from ? `  from=${entry.from}` : '';
-        console.log(`${entry.name}  scope=${entry.scope}  ${entry.keyType}  ${entry.fingerprint || ''}${fromText}`);
+        const line = `${entry.name}  scope=${entry.scope}  ${entry.keyType}  ${entry.fingerprint || ''}${fromText}`;
+        if (startedUi) log.info(line);
+        else console.log(line);
       }
     }
     if (!result.ok) {
       for (const err of result.errors) console.error(`ERROR: ${err}`);
       process.exitCode = 1;
+    } else if (startedUi) {
+      outro(`${result.entries.length} reader(s) in ${opts.file}`);
     }
     return;
   }
@@ -376,32 +455,105 @@ export async function runReaders(args) {
       for (const err of result.errors) console.error(`ERROR: ${err}`);
       throw new Error(`Lint failed with ${result.errors.length} error(s) in ${opts.file}.`);
     }
-    console.log(`OK: ${result.entries.length} reader key(s) verified in ${opts.file}.`);
+    const msg = `OK: ${result.entries.length} reader key(s) verified in ${opts.file}.`;
+    if (startedUi) outro(msg);
+    else console.log(msg);
     return;
   }
   if (subcommand === 'add') {
-    if (!target || !opts.scope || (!opts.key && !opts.keyFile)) {
-      throw new Error('Usage: figma-handoff readers add <name> --scope <all|project,...> (--key "<pubkey>" | --key-file <path>)');
+    let name = target;
+    let scope = opts.scope;
+    let replace = opts.replace;
+    let key = opts.keyFile ? readFileSync(opts.keyFile, 'utf8') : opts.key;
+
+    if (!name || !scope || !key) {
+      if (!interactive) {
+        throw new Error('Usage: figma-handoff readers add <name> --scope <all|project,...> (--key "<pubkey>" | --key-file <path>)');
+      }
+      if (!startedUi) {
+        startedUi = true;
+        intro('Figma Handoff Kit · Approve Teammate Key');
+      }
+      if (!name) {
+        name = answer(await text({
+          message: 'Teammate name (lowercase, e.g. alice)',
+          placeholder: 'alice',
+          validate: value => {
+            try { validateReaderName(value); } catch (e) { return e.message; }
+          }
+        }));
+      } else {
+        validateReaderName(name);
+      }
+      const existing = lintReadersFile(opts.file, opts).entries.find(e => e.name === name);
+      if (existing && !replace) {
+        replace = answer(await confirm({
+          message: `Reader "${name}" already exists (scope: ${existing.scope}). Replace their SSH key?`,
+          initialValue: false
+        }));
+        if (!replace) throw new Error(`Reader "${name}" was left unchanged.`);
+      }
+      if (!scope) scope = await promptScope(opts.configPath);
+      if (!key) {
+        key = answer(await text({
+          message: 'Paste teammate SSH public key (ssh-ed25519 ...)',
+          placeholder: 'ssh-ed25519 AAAA...',
+          validate: value => {
+            try { verifyPublicKey(value, { runKeygen: false }); } catch (e) { return e.message; }
+          }
+        }));
+      }
     }
-    const key = opts.keyFile ? readFileSync(opts.keyFile, 'utf8') : opts.key;
-    const res = addReader({ ...opts, name: target, scope: opts.scope, key });
-    console.log(`${res.replaced ? 'Updated' : 'Added'} reader "${res.name}" (scope: ${res.scope}, ${res.fingerprint}) in ${opts.file}.`);
-    const readerUser = basename(opts.file) === 'authorized_keys' ? basename(dirname(dirname(opts.file))) : basename(opts.file);
-    console.log(`\nTeammate can now verify and configure their client with:\n  figma-handoff connect --host <SERVER_HOST> --user ${readerUser}`);
+
+    const res = addReader({ ...opts, name, scope, key, replace });
+    const summary = `${res.replaced ? 'Updated' : 'Added'} reader "${res.name}" (scope: ${res.scope}, ${res.fingerprint})`;
+    if (startedUi) {
+      log.success(summary);
+      outro(`Tell ${res.name} to re-run their figma-handoff connect command.`);
+    } else {
+      console.log(`${summary} in ${opts.file}.`);
+      const readerUser = basename(opts.file) === 'authorized_keys' ? basename(dirname(dirname(opts.file))) : basename(opts.file);
+      console.log(`\nTeammate can now verify and configure their client with:\n  figma-handoff connect --host <SERVER_HOST> --user ${readerUser}`);
+    }
     return;
   }
   if (subcommand === 'set-scope') {
-    if (!target || !opts.scope) {
-      throw new Error('Usage: figma-handoff readers set-scope <name> --scope <all|project,...>');
+    let name = target;
+    let scope = opts.scope;
+    if (!name || !scope) {
+      if (!interactive) throw new Error('Usage: figma-handoff readers set-scope <name> --scope <all|project,...>');
+      if (!startedUi) {
+        startedUi = true;
+        intro('Figma Handoff Kit · Update Reader Scope');
+      }
+      if (!name) name = await promptExistingReader(opts, 'Select teammate to update');
+      if (!scope) scope = await promptScope(opts.configPath);
     }
-    const res = setReaderScope({ ...opts, name: target, scope: opts.scope });
-    console.log(`Updated scope for "${res.name}" to ${res.scope} in ${opts.file}.`);
+    const res = setReaderScope({ ...opts, name, scope });
+    const msg = `Updated scope for "${res.name}" to ${res.scope} in ${opts.file}.`;
+    if (startedUi) outro(msg);
+    else console.log(msg);
     return;
   }
   if (subcommand === 'revoke') {
-    if (!target) throw new Error('Usage: figma-handoff readers revoke <name>');
-    revokeReader({ ...opts, name: target });
-    console.log(`Revoked reader "${target}" from ${opts.file}.`);
+    let name = target;
+    if (!name) {
+      if (!interactive) throw new Error('Usage: figma-handoff readers revoke <name>');
+      if (!startedUi) {
+        startedUi = true;
+        intro('Figma Handoff Kit · Revoke Reader');
+      }
+      name = await promptExistingReader(opts, 'Select teammate to revoke');
+      const ok = answer(await confirm({
+        message: `Revoke read-only access for "${name}"?`,
+        initialValue: false
+      }));
+      if (!ok) throw new Error('Cancelled; no key was removed.');
+    }
+    revokeReader({ ...opts, name });
+    const msg = `Revoked reader "${name}" from ${opts.file}.`;
+    if (startedUi) outro(msg);
+    else console.log(msg);
     return;
   }
   throw new Error(`Unknown readers subcommand: ${subcommand}`);

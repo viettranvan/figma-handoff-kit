@@ -13,6 +13,7 @@ import { setupUser } from './user-install.js';
 import { runMcp } from './mcp.js';
 import { runConnect } from './connect.js';
 import { runReaders } from './readers.js';
+import { runBrowse } from './browse.js';
 
 const configName = 'figma-export.config.json';
 const args = process.argv.slice(2);
@@ -33,12 +34,12 @@ function findConfig() {
 }
 try {
   const command = args[0];
-  const commands = ['start', 'serve', 'plugin', 'sync', 'init', 'open', 'setup', 'projects', 'export', 'mcp', 'connect', 'readers'];
+  const commands = ['start', 'serve', 'plugin', 'sync', 'init', 'open', 'setup', 'projects', 'export', 'mcp', 'connect', 'readers', 'browse'];
   if (command === '--version') {
     if (args.length !== 1) throw new Error('Usage: figma-handoff --version');
     console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
   } else if (command === 'help') {
-    if (args.length > 2 || (args[1] && !commands.includes(args[1]))) throw new Error('Usage: figma-handoff help [start|serve|plugin|sync|init|open|setup|projects|export|mcp|connect|readers]');
+    if (args.length > 2 || (args[1] && !commands.includes(args[1]))) throw new Error('Usage: figma-handoff help [start|serve|plugin|sync|init|open|setup|projects|export|mcp|connect|readers|browse]');
     console.log(help(args[1]));
   } else if (!command || args.includes('--help') || args.includes('-h')) {
     console.log(help(command));
@@ -48,6 +49,8 @@ try {
     await runConnect(args.slice(1));
   } else if (command === 'readers') {
     await runReaders(args.slice(1));
+  } else if (command === 'browse') {
+    await runBrowse(args.slice(1));
   } else if (command === 'projects') {
     await showProjects(args.slice(1));
   } else if (command === 'setup') {

@@ -173,49 +173,82 @@ EXAMPLES
   figma-handoff connect [--host <host>] [--user <name>] [--port <22>] [--alias <name>] [options]
 
 Connect to a shared team Figma export server over read-only SSH MCP.
-Requires no Figma plugin or Python installation on your computer.
+Works on macOS, Linux, and Windows (PowerShell/Terminal). Requires Node.js 20+
+and OpenSSH Client (built-in on macOS/Linux/Windows 10+); no Figma plugin or Python.
 
 OPTIONS
   --host <host>              Shared server hostname or IP (ask your team admin).
   --user <name>              SSH read-only username (default: figma-reader).
   --port <port>              SSH port (default: 22).
   --alias <name>             SSH config alias to create/update (default: figma-handoff-vps).
-  --key <path>               SSH private key path (default: ~/.ssh/figma_handoff_ed25519).
-  --write-ssh-config         Add or update Host alias block in ~/.ssh/config.
-  --client <mode>            claude | codex | both | print (default: prompt or print).
+  --key <path>               SSH private key path (default: ~/.ssh/figma_handoff_ed25519
+                             or %USERPROFILE%\\.ssh\\figma_handoff_ed25519 on Windows).
+  --write-ssh-config         Add or update Host alias block in SSH config.
+  --client <mode>            claude, codex, cursor, antigravity, both, all, or print.
   --non-interactive          Skip prompts (requires --host).
   -h, --help                 Show this help without touching SSH files.
 
 EXAMPLES
   figma-handoff connect
-  figma-handoff connect --host figma.example.com --user figma-reader
+  figma-handoff connect --host figma.example.com --port 2222
+  npx --yes --package=figma-handoff-kit@latest figma-handoff connect --host figma.example.com --port 2222
 `;
   const readers = `USAGE
-  figma-handoff readers <list|add|set-scope|revoke|lint> [options]
+  figma-handoff readers [<list|add|set-scope|revoke|lint> [options]]
 
 Manage read-only SSH public keys for team members on an export server.
+Run with no arguments in a terminal for an interactive wizard, or pass flags directly.
 Always enforces "restrict" and a forced "figma-handoff mcp" command per key.
 
 SUBCOMMANDS
   list                       List configured reader keys and scopes.
-  add <name>                 Add a reader (--scope <all|p1,p2> --key "<pubkey>"|--key-file <path>).
-  set-scope <name>           Update project scope for an existing reader (--scope <all|p1,p2>).
-  revoke <name>              Remove a reader key.
+  add [name]                 Add a reader interactively or with --scope/--key.
+  set-scope [name]           Update project scope for an existing reader.
+  revoke [name]              Remove a reader key.
   lint                       Verify strict key syntax, forced commands, and file permissions.
 
 OPTIONS
   --file <path>              Authorized keys file (default: /etc/ssh/authorized_keys.d/figma-reader).
   --mcp-bin <path>           Path to figma-handoff binary on server.
-  --config <path>            Path to server mcp.json config.
+  --config <path>            Path to server mcp.json config (also populates interactive scopes).
   --cache-dir <path>         Path to preview cache directory on server.
   --from <cidr-list>         Optional SSH source IP/CIDR restriction.
   --replace                  Allow replacing an existing reader key on add.
   -h, --help                 Show this help without modifying files.
 
 EXAMPLES
+  figma-handoff readers
+  figma-handoff readers add
   figma-handoff readers add alice --scope all --key "ssh-ed25519 AAAA..."
   figma-handoff readers set-scope alice --scope web
   figma-handoff readers lint
+`;
+  const browse = `USAGE
+  figma-handoff browse [--target <ssh-alias> | --host <host> | --local | --dir [label=]path] [options]
+
+Open a local read-only web explorer (127.0.0.1) to visually browse exported
+screens, screenshots, flow notes, specs, and design systems — without needing
+an AI agent or exposing any SFTP/file-sharing ports.
+
+OPTIONS
+  --target <ssh-alias>       SSH host alias (auto-uses "figma-handoff-vps" if configured).
+  --host <host>              Direct SSH server hostname or IP (with --user/--port/--key).
+  --user <name>              SSH user (default: figma-reader).
+  --port <port>              SSH port (default: 22).
+  --key <path>               SSH private key path.
+  --local                    Browse local registered projects instead of SSH.
+  --dir [label=]path         Browse a local export directory directly (repeatable).
+  --config <file.json>       Browse local projects listed in an mcp.json file.
+  --project <name|id>        Filter local projects (repeatable).
+  --http-port <port>         Local viewer port (default: random free port).
+  --no-open                  Print the local URL without opening the browser.
+  -h, --help                 Show this help without starting the viewer.
+
+EXAMPLES
+  figma-handoff browse
+  figma-handoff browse --host figma.example.com --port 2222
+  figma-handoff browse --local
+  figma-handoff browse --dir web=./figma/exports
 `;
   const overview = `USAGE
   figma-handoff <command> [options]
@@ -229,6 +262,7 @@ COMMANDS
   sync                Export once from Figma to local files (requires opt-in).
   mcp                 Start a read-only MCP stdio server for exported specs.
   connect             Connect to a team's shared export server over SSH MCP.
+  browse              Open a local read-only web UI to browse team/local exports.
   readers             Manage read-only SSH keys on an export server (admin).
   help [command]      Show general or command-specific help.
 
@@ -243,11 +277,12 @@ QUICK START (EXPORT FROM FIGMA)
   Import the plugin into Figma Desktop once. Keep the terminal open while
   exporting. Press Ctrl+C to stop. To switch projects: start --select.
 
-QUICK START (CONNECT TO TEAM SERVER)
+QUICK START (CONNECT & BROWSE TEAM EXPORTS)
   figma-handoff connect
+  figma-handoff browse
 
-  Generates or selects a dedicated SSH public key, checks read-only MCP
-  access on your team's shared server, and prints or configures Claude/Codex.
+  Connect configures SSH MCP for your AI clients; browse opens a local
+  read-only web explorer over the same SSH MCP tunnel.
 
 ADVANCED
   init                Register the current folder; supports --output-dir.
@@ -261,7 +296,8 @@ MORE HELP
   figma-handoff help start
   figma-handoff plugin --help
   figma-handoff connect --help
+  figma-handoff browse --help
   figma-handoff readers --help
 `;
-  return intro + '\n' + (command === 'mcp' ? mcp : command === 'connect' ? connect : command === 'readers' ? readers : command === 'export' ? exportHelp : command === 'projects' ? projects : command === 'setup' ? setup : command === 'init' ? init : (command === 'start' || command === 'serve') ? serve : command === 'open' ? open : command === 'sync' ? sync : command === 'plugin' ? plugin : overview);
+  return intro + '\n' + (command === 'mcp' ? mcp : command === 'connect' ? connect : command === 'browse' ? browse : command === 'readers' ? readers : command === 'export' ? exportHelp : command === 'projects' ? projects : command === 'setup' ? setup : command === 'init' ? init : (command === 'start' || command === 'serve') ? serve : command === 'open' ? open : command === 'sync' ? sync : command === 'plugin' ? plugin : overview);
 }

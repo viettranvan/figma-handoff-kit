@@ -24,7 +24,8 @@ const TOOLS = [
         query: { type: 'string', description: 'Case-insensitive substring filter matching node name, path, or nodeId.' },
         nodeId: { type: 'string', description: 'Scope results to a subtree rooted at this Figma node ID (e.g. "123:456" or "123-456").' },
         depth: { type: 'number', description: 'Maximum relative tree depth to return (0 = root level only).' },
-        limit: { type: 'number', description: 'Maximum nodes to return (default 200, max 1000).' }
+        limit: { type: 'number', description: 'Maximum nodes to return (default 200, max 1000).' },
+        offset: { type: 'number', description: 'Pagination offset for tree nodes (default 0).' }
       },
       additionalProperties: false
     }

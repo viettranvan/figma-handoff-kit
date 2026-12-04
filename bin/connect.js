@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { confirm, isCancel, select, text } from '@clack/prompts';
+import { confirm, intro, isCancel, log, multiselect, outro, select, spinner, text } from '@clack/prompts';
 
 const HOST_RE = /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*|[0-9a-fA-F:]{2,39})$/;
 const USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
@@ -30,7 +30,38 @@ function answer(value) {
   return value;
 }
 
-function ensurePrivateKey({ keyPath, run = execFileSync }) {
+export function displayHomePath(fullPath, home = homedir(), platform = process.platform) {
+  if (fullPath === home) return platform === 'win32' ? '%USERPROFILE%' : '~';
+  if (fullPath.startsWith(home + '/') || fullPath.startsWith(home + '\\')) {
+    const rest = fullPath.slice(home.length);
+    return (platform === 'win32' ? '%USERPROFILE%' : '~') + rest;
+  }
+  return fullPath;
+}
+
+function copyToClipboard(value, { platform = process.platform, spawn = spawnSync } = {}) {
+  const candidates = platform === 'darwin'
+    ? [['pbcopy', []]]
+    : platform === 'win32'
+      ? [['clip', []]]
+      : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']], ['xsel', ['--clipboard', '--input']]];
+  for (const [cmd, args] of candidates) {
+    try {
+      const res = spawn(cmd, args, { input: value, encoding: 'utf8', stdio: ['pipe', 'ignore', 'ignore'], timeout: 2000 });
+      if (!res.error && res.status === 0) return true;
+    } catch { /* try next clipboard tool */ }
+  }
+  return false;
+}
+
+function missingSshError(tool, platform = process.platform) {
+  if (platform === 'win32') {
+    return `${tool} was not found. Enable "OpenSSH Client" in Windows Settings → System → Optional features, then reopen your terminal.`;
+  }
+  return `${tool} was not found in PATH. Install OpenSSH client and retry.`;
+}
+
+function ensurePrivateKey({ keyPath, run = execFileSync, platform = process.platform }) {
   const pubPath = `${keyPath}.pub`;
   if (existsSync(keyPath) && existsSync(pubPath)) {
     const pub = readFileSync(pubPath, 'utf8').trim();
@@ -42,9 +73,14 @@ function ensurePrivateKey({ keyPath, run = execFileSync }) {
   }
   const sshDir = dirname(keyPath);
   mkdirSync(sshDir, { recursive: true, mode: 0o700 });
-  run('ssh-keygen', ['-t', 'ed25519', '-N', '', '-f', keyPath, '-C', 'figma-handoff-mcp'], {
-    stdio: ['ignore', 'pipe', 'pipe']
-  });
+  try {
+    run('ssh-keygen', ['-t', 'ed25519', '-N', '', '-f', keyPath, '-C', 'figma-handoff-mcp'], {
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new Error(missingSshError('ssh-keygen', platform));
+    throw error;
+  }
   const pub = readFileSync(pubPath, 'utf8').trim();
   return { keyPath, pubPath, publicKey: pub, created: true };
 }
@@ -57,11 +93,12 @@ function listExistingPublicKeys(sshDir) {
     .filter(item => existsSync(item.keyPath));
 }
 
-function quoteSshValue(value) {
-  return /\s/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
+function quoteSshValue(value, platform = process.platform) {
+  const normalized = platform === 'win32' ? value.replace(/\\/g, '/') : value;
+  return /\s/.test(normalized) ? `"${normalized.replace(/"/g, '\\"')}"` : normalized;
 }
 
-export function upsertSshConfigBlock(existing, { alias, host, user, port, keyPath }) {
+export function upsertSshConfigBlock(existing, { alias, host, user, port, keyPath, platform = process.platform }) {
   validateConnectTarget({ host, user, port, alias });
   const startMarker = `# >>> figma-handoff-kit (${alias}) >>>`;
   const endMarker = `# <<< figma-handoff-kit (${alias}) <<<`;
@@ -71,7 +108,7 @@ export function upsertSshConfigBlock(existing, { alias, host, user, port, keyPat
     `  HostName ${host}`,
     `  User ${user}`,
     ...(port !== 22 ? [`  Port ${port}`] : []),
-    `  IdentityFile ${quoteSshValue(keyPath)}`,
+    `  IdentityFile ${quoteSshValue(keyPath, platform)}`,
     '  IdentitiesOnly yes',
     endMarker
   ];
@@ -175,7 +212,10 @@ export function testSshMcpConnection({ host, user, port, keyPath, spawn = spawnS
     encoding: 'utf8',
     timeout: 15000
   });
-  if (res.error) return { ok: false, reason: 'spawn_error', error: res.error.message };
+  if (res.error) {
+    const msg = res.error.code === 'ENOENT' ? missingSshError('ssh') : res.error.message;
+    return { ok: false, reason: 'spawn_error', error: msg };
+  }
   const stderr = (res.stderr || '').trim();
   if (res.status !== 0) {
     const unauthorized = /permission denied|publickey|authentication/i.test(stderr);
@@ -194,6 +234,21 @@ export function testSshMcpConnection({ host, user, port, keyPath, spawn = spawnS
   } catch (error) {
     return { ok: false, reason: 'invalid_mcp_response', error: error.message };
   }
+}
+
+function parseClientSelection(value) {
+  const allowed = new Set(['claude', 'codex', 'cursor', 'antigravity', 'both', 'all', 'print']);
+  const tokens = value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  if (!tokens.length || tokens.some(t => !allowed.has(t))) {
+    throw new Error('--client must be claude, codex, cursor, antigravity, both, all, print, or a comma-separated list.');
+  }
+  const expanded = new Set();
+  for (const token of tokens) {
+    if (token === 'both') { expanded.add('claude'); expanded.add('codex'); }
+    else if (token === 'all') { expanded.add('claude'); expanded.add('codex'); expanded.add('cursor'); expanded.add('antigravity'); }
+    else expanded.add(token);
+  }
+  return [...expanded];
 }
 
 function parseConnectArgs(args) {
@@ -219,12 +274,9 @@ function parseConnectArgs(args) {
     else if (arg === '--alias') opts.alias = nextValue();
     else if (arg === '--key') opts.key = resolve(nextValue());
     else if (arg === '--write-ssh-config') opts.writeSshConfig = true;
-    else if (arg === '--client') opts.client = nextValue();
+    else if (arg === '--client') opts.client = parseClientSelection(nextValue());
     else if (arg === '--non-interactive') opts.nonInteractive = true;
     else throw new Error(`Unknown connect option: ${arg}`);
-  }
-  if (opts.client && !['claude', 'codex', 'both', 'print'].includes(opts.client)) {
-    throw new Error('--client must be claude, codex, both, or print.');
   }
   return opts;
 }
@@ -235,6 +287,11 @@ export async function runConnect(args) {
   const home = homedir();
   const sshDir = join(home, '.ssh');
   const defaultKeyPath = join(sshDir, 'figma_handoff_ed25519');
+  const sshConfigPath = join(sshDir, 'config');
+  const claudePath = join(home, '.claude.json');
+  const codexPath = join(home, '.codex', 'config.toml');
+
+  if (interactive) intro('Figma Handoff Kit · Connect to Team Server');
 
   let host = opts.host;
   if (!host) {
@@ -242,7 +299,7 @@ export async function runConnect(args) {
       throw new Error('--host <hostname-or-ip> is required in non-interactive mode.');
     }
     host = answer(await text({
-      message: 'Shared Figma export server hostname or IP (ask your team admin)',
+      message: 'Shared server hostname or IP (ask your team admin)',
       placeholder: 'figma.example.com',
       validate: value => {
         try { validateConnectTarget({ host: value }); } catch (e) { return e.message; }
@@ -253,13 +310,15 @@ export async function runConnect(args) {
   let user = opts.user;
   let port = opts.port;
   if (interactive && !opts.host) {
-    user = answer(await text({
-      message: 'SSH read-only username',
-      defaultValue: opts.user,
+    const portAnswer = answer(await text({
+      message: 'SSH port',
+      defaultValue: String(opts.port),
+      placeholder: '22',
       validate: value => {
-        try { validateConnectTarget({ host, user: value }); } catch (e) { return e.message; }
+        try { validateConnectTarget({ host, port: Number(value) }); } catch (e) { return e.message; }
       }
     }));
+    port = Number(portAnswer);
   }
 
   const target = validateConnectTarget({ host, user, port, alias: opts.alias });
@@ -269,10 +328,10 @@ export async function runConnect(args) {
     const existingKeys = listExistingPublicKeys(sshDir);
     if (existingKeys.length) {
       const choice = answer(await select({
-        message: 'Choose an SSH key for read-only Figma MCP access',
+        message: 'Choose an SSH key for read-only access',
         options: [
-          { value: defaultKeyPath, label: 'Create dedicated key ~/.ssh/figma_handoff_ed25519 (recommended)' },
-          ...existingKeys.map(k => ({ value: k.keyPath, label: `Use existing ${k.name.replace(/\.pub$/, '')}`, hint: k.pubPath }))
+          { value: defaultKeyPath, label: `Create dedicated key ${displayHomePath(defaultKeyPath, home)} (recommended)` },
+          ...existingKeys.map(k => ({ value: k.keyPath, label: `Use existing ${k.name.replace(/\.pub$/, '')}`, hint: displayHomePath(k.pubPath, home) }))
         ]
       }));
       keyPath = choice;
@@ -281,37 +340,64 @@ export async function runConnect(args) {
 
   const keyInfo = ensurePrivateKey({ keyPath });
   if (keyInfo.created) {
-    console.log(`Created dedicated SSH keypair at ${keyInfo.keyPath} (public: ${keyInfo.pubPath}).`);
+    const msg = `Created SSH key: ${displayHomePath(keyInfo.keyPath, home)}`;
+    if (interactive) log.success(msg);
+    else console.log(msg);
   }
 
-  let useAlias = opts.writeSshConfig;
-  if (!opts.writeSshConfig && interactive) {
+  const existingSshConfig = existsSync(sshConfigPath) ? readFileSync(sshConfigPath, 'utf8') : '';
+  const updatedSshConfig = upsertSshConfigBlock(existingSshConfig, { ...target, keyPath: keyInfo.keyPath });
+  const hasAliasAlready = existingSshConfig.includes(`# >>> figma-handoff-kit (${target.alias}) >>>`);
+  const sshConfigUpToDate = hasAliasAlready && updatedSshConfig === existingSshConfig;
+
+  let useAlias = opts.writeSshConfig || sshConfigUpToDate;
+  if (!useAlias && interactive) {
     useAlias = answer(await confirm({
-      message: `Add SSH alias "${target.alias}" to ~/.ssh/config?`,
+      message: hasAliasAlready
+        ? `Update SSH alias "${target.alias}" in ${displayHomePath(sshConfigPath, home)}?`
+        : `Save SSH alias "${target.alias}" to ${displayHomePath(sshConfigPath, home)}?`,
       initialValue: true
     }));
   }
-  if (useAlias) {
-    const sshConfigPath = join(sshDir, 'config');
+  if (useAlias && !sshConfigUpToDate) {
     mkdirSync(sshDir, { recursive: true, mode: 0o700 });
-    const existing = existsSync(sshConfigPath) ? readFileSync(sshConfigPath, 'utf8') : '';
-    const updated = upsertSshConfigBlock(existing, { ...target, keyPath: keyInfo.keyPath });
-    writeAtomic(sshConfigPath, updated, 0o600);
-    console.log(`Updated ${sshConfigPath} with Host ${target.alias}.`);
+    writeAtomic(sshConfigPath, updatedSshConfig, 0o600);
+    const msg = `Saved SSH alias "${target.alias}" in ${displayHomePath(sshConfigPath, home)}`;
+    if (interactive) log.success(msg);
+    else console.log(msg);
   }
 
-  console.log(`\nTesting read-only MCP connection to ${target.user}@${target.host}:${target.port}…`);
+  const spin = interactive ? spinner() : null;
+  if (spin) spin.start(`Testing connection to ${target.host}:${target.port}…`);
+  else console.log(`Testing connection to ${target.user}@${target.host}:${target.port}…`);
+
   const probe = testSshMcpConnection({ ...target, keyPath: keyInfo.keyPath });
 
   if (!probe.ok) {
+    if (spin) spin.stop('Access not approved on server yet');
     if (probe.reason === 'unauthorized') {
-      console.log('\nAccess not granted on the server yet (SSH public key rejected).');
-      console.log('\n1. Send this public key to your team admin (safe to share over Slack/chat):');
-      console.log(`\n  ${keyInfo.publicKey}\n`);
-      console.log('2. Admin can authorize you on the server with:');
-      console.log(`  figma-handoff readers add <your-name> --scope all --key "${keyInfo.publicKey}"\n`);
-      console.log('3. After the admin confirms, re-run this command to verify and configure your AI client:');
-      console.log(`  figma-handoff connect --host ${target.host} --user ${target.user}${target.port !== 22 ? ` --port ${target.port}` : ''} --key "${keyInfo.keyPath}"`);
+      const copied = copyToClipboard(keyInfo.publicKey);
+      const rerunParts = [
+        'figma-handoff connect',
+        `--host ${target.host}`,
+        ...(target.port !== 22 ? [`--port ${target.port}`] : []),
+        ...(target.user !== 'figma-reader' ? [`--user ${target.user}`] : []),
+        ...(keyInfo.keyPath !== defaultKeyPath ? [`--key "${keyInfo.keyPath}"`] : [])
+      ];
+      const rerunCmd = rerunParts.join(' ');
+      const rule = '─'.repeat(72);
+      const keyDisplay = interactive ? `\x1b[1;36m${keyInfo.publicKey}\x1b[0m` : keyInfo.publicKey;
+      const copyHint = copied
+        ? 'Send this public key to your team admin (copied to clipboard):'
+        : 'Copy and send this public key to your team admin:';
+      if (interactive) {
+        log.warn(copyHint);
+        console.log(`\n${rule}\n${keyDisplay}\n${rule}\n`);
+        outro(`Once approved, run:\n  ${rerunCmd}`);
+      } else {
+        console.log(`\n${copyHint}\n\n${rule}\n${keyInfo.publicKey}\n${rule}\n`);
+        console.log(`Once approved, run:\n  ${rerunCmd}`);
+      }
       return;
     }
     throw new Error(`Could not connect to ${target.user}@${target.host}:${target.port}: ${probe.error}`);
@@ -322,39 +408,64 @@ export async function runConnect(args) {
     const nodeInfo = typeof p.totalNodes === 'number' ? `, ${p.totalNodes} nodes` : '';
     return `${p.name} (${docCount} docs${nodeInfo})`;
   }).join(', ') || 'none';
-  console.log(`Connected! Accessible projects: ${projectNames}\n`);
+  if (spin) spin.stop(`Connected! Projects: ${projectNames}`);
+  else console.log(`Connected! Accessible projects: ${projectNames}\n`);
 
   const snippets = buildMcpClientSnippets({ ...target, keyPath: keyInfo.keyPath, useAlias });
-  let clientChoice = opts.client;
-  if (!clientChoice && interactive) {
-    clientChoice = answer(await select({
-      message: 'Configure an AI client automatically, or print MCP snippets?',
+  const cursorPath = join(home, '.cursor', 'mcp.json');
+  const antigravityPath = join(home, '.gemini', 'antigravity', 'mcp_config.json');
+  const clientSpecs = [
+    { id: 'claude', name: 'Claude Code', path: claudePath, type: 'json', detected: existsSync(claudePath) },
+    { id: 'codex', name: 'Codex CLI', path: codexPath, type: 'toml', detected: existsSync(codexPath) || existsSync(join(home, '.codex')) },
+    { id: 'cursor', name: 'Cursor', path: cursorPath, type: 'json', detected: existsSync(join(home, '.cursor')) },
+    { id: 'antigravity', name: 'Antigravity', path: antigravityPath, type: 'json', detected: existsSync(join(home, '.gemini', 'antigravity')) }
+  ];
+
+  let selectedClients = opts.client;
+  if (!selectedClients && interactive) {
+    const detectedIds = clientSpecs.filter(c => c.detected).map(c => c.id);
+    selectedClients = answer(await multiselect({
+      message: 'Select AI clients to configure (Space to toggle, Enter to confirm)',
+      initialValues: detectedIds.length ? detectedIds : ['print'],
       options: [
-        { value: 'both', label: 'Configure both Claude Code (~/.claude.json) and Codex (~/.codex/config.toml)' },
-        { value: 'claude', label: 'Configure Claude Code (~/.claude.json)' },
-        { value: 'codex', label: 'Configure Codex CLI (~/.codex/config.toml)' },
-        { value: 'print', label: 'Print snippets only (do not edit client config files)' }
+        ...clientSpecs.map(c => ({
+          value: c.id,
+          label: `${c.name} (${displayHomePath(c.path, home)})`,
+          hint: c.detected ? 'detected' : undefined
+        })),
+        { value: 'print', label: 'Print JSON / TOML snippets (VS Code, Windsurf, T3 Code, custom)' }
       ]
     }));
   }
-  if (!clientChoice) clientChoice = 'print';
+  if (!selectedClients || !selectedClients.length) selectedClients = ['print'];
 
-  if (clientChoice === 'claude' || clientChoice === 'both') {
-    const claudePath = join(home, '.claude.json');
-    const current = existsSync(claudePath) ? readFileSync(claudePath, 'utf8') : '';
-    writeAtomic(claudePath, mergeClaudeJsonConfig(current, snippets.jsonEntry), 0o600);
-    console.log(`Updated ${claudePath} (mcpServers["figma-handoff"]).`);
+  const configuredNames = [];
+  for (const spec of clientSpecs) {
+    if (!selectedClients.includes(spec.id)) continue;
+    const current = existsSync(spec.path) ? readFileSync(spec.path, 'utf8') : '';
+    const nextContent = spec.type === 'toml'
+      ? upsertCodexTomlBlock(current, snippets.tomlBlock)
+      : mergeClaudeJsonConfig(current, snippets.jsonEntry);
+    writeAtomic(spec.path, nextContent, 0o600);
+    configuredNames.push(spec.name);
+    const msg = `Updated ${spec.name}: ${displayHomePath(spec.path, home)}`;
+    if (interactive) log.success(msg);
+    else console.log(msg);
   }
-  if (clientChoice === 'codex' || clientChoice === 'both') {
-    const codexPath = join(home, '.codex', 'config.toml');
-    const current = existsSync(codexPath) ? readFileSync(codexPath, 'utf8') : '';
-    writeAtomic(codexPath, upsertCodexTomlBlock(current, snippets.tomlBlock), 0o600);
-    console.log(`Updated ${codexPath} ([mcp_servers.figma-handoff]).`);
-  }
-  if (clientChoice === 'print') {
-    console.log('Claude Code / Cursor / generic MCP JSON ("mcpServers"):');
-    console.log(JSON.stringify({ 'figma-handoff': snippets.jsonEntry }, null, 2));
-    console.log('\nCodex CLI (~/.codex/config.toml):');
-    console.log(snippets.tomlBlock);
+  if (selectedClients.includes('print')) {
+    const rule = '─'.repeat(72);
+    const snippetText = [
+      rule,
+      'JSON ("mcpServers" — Claude Code, Cursor, Antigravity, Windsurf, etc.):',
+      JSON.stringify({ 'figma-handoff': snippets.jsonEntry }, null, 2),
+      '',
+      `Codex CLI (${displayHomePath(codexPath, home)}):`,
+      snippets.tomlBlock,
+      rule
+    ].join('\n');
+    console.log('\n' + snippetText + '\n');
+    if (interactive) outro(configuredNames.length ? `Updated ${configuredNames.join(', ')} and printed snippets.` : 'Paste the snippet above into your AI client config.');
+  } else if (interactive) {
+    outro(`All set! Restart ${configuredNames.join(', ')} to start using figma-handoff MCP.`);
   }
 }

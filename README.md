@@ -82,19 +82,36 @@ The bridge listens on loopback port 3055 and requires the per-session Bearer tok
 
 ## Connect to a shared team export server (MCP)
 
-Developers who only need to read already-exported specs from a shared server do **not** need the Figma plugin or Python:
+Developers who only need to read already-exported specs from a shared server do **not** need the Figma plugin or Python. Works on **macOS, Linux, and Windows** (Node.js 20+ and OpenSSH Client required; Windows 10/11 includes OpenSSH Client in *Settings → System → Optional features*):
 
 ```sh
+# macOS / Linux / Windows (no global install needed)
+npx --yes --package=figma-handoff-kit@latest figma-handoff connect --host <SERVER_HOST> --port <PORT>
+
+# Or after installing globally (npm install -g figma-handoff-kit)
 figma-handoff connect --host <SERVER_HOST> --port <PORT>
 ```
 
 `figma-handoff connect`:
-- Generates or selects a dedicated SSH key (default `~/.ssh/figma_handoff_ed25519`).
+- Generates or selects a dedicated SSH key (`~/.ssh/figma_handoff_ed25519` on macOS/Linux, `%USERPROFILE%\.ssh\figma_handoff_ed25519` on Windows).
 - Tests the read-only `figma-handoff mcp` connection over SSH.
-- If access is not granted yet, prints your public key (`ssh-ed25519 ...`) to send to your team admin.
-- Once authorized, prints or updates MCP configs for Claude Code (`~/.claude.json`) and Codex CLI (`~/.codex/config.toml`).
+- If access is not granted yet, highlights and copies your public key (`ssh-ed25519 ...`) to your clipboard to send to your team admin.
+- Once authorized, configures Claude Code, Codex CLI, Cursor, or Antigravity (or prints JSON/TOML snippets for other clients).
 
-Server admins can manage read-only keys securely with `figma-handoff readers <list|add|set-scope|revoke|lint>` and serve exports via `figma-handoff mcp --config /path/to/mcp.json`.
+To visually browse screens, screenshots, flow notes, and Node IDs in your browser over the same read-only SSH MCP tunnel (without SFTP or extra server ports):
+
+```sh
+figma-handoff browse
+```
+
+Use **Canvas** to arrange exported screens by section. Screen positions use their
+exported bounds when available. Sections are packed in the viewer. Zoom with
+Ctrl/Cmd + scroll, drag the background to pan, and double-click a screen for its
+details. Drag a title to adjust the layout locally, or use **Reset layout** to
+clear those adjustments.
+
+
+Server admins can manage read-only keys securely with `figma-handoff readers` (interactive wizard or flags) and serve exports via `figma-handoff mcp --config /path/to/mcp.json`.
 
 ## Storage and incremental export
 

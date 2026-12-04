@@ -425,10 +425,11 @@ export function createMcpStore({
     });
   }
 
-  function listTree({ project: projectQuery, document, query, nodeId, depth, limit = DEFAULT_TREE_LIMIT } = {}) {
+  function listTree({ project: projectQuery, document, query, nodeId, depth, limit = DEFAULT_TREE_LIMIT, offset = 0 } = {}) {
     const project = resolveProject(projectQuery);
     const { documents, allNodes } = buildIndex(project);
     const cap = Math.max(1, Math.min(1000, Number(limit) || DEFAULT_TREE_LIMIT));
+    const start = Math.max(0, Number(offset) || 0);
 
     let items = allNodes;
     if (document) {
@@ -463,7 +464,7 @@ export function createMcpStore({
     }
 
     const totalMatched = items.length;
-    const sliced = items.slice(0, cap).map(n => ({
+    const sliced = items.slice(start, start + cap).map(n => ({
       ...n,
       ...inspectNodeFiles(project, n.path)
     }));
@@ -472,8 +473,9 @@ export function createMcpStore({
       project: project.name,
       documents,
       totalMatched,
+      offset: start,
       returned: sliced.length,
-      truncated: totalMatched > sliced.length,
+      truncated: totalMatched > start + sliced.length,
       nodes: sliced
     };
   }

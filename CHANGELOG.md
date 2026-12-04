@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.8
+
+- Add a read-only browser explorer for local exports and SSH MCP, with screens, specs, flow notes and design systems.
+- Add an interactive Canvas with section layouts, viewport-based preview loading and light/dark backgrounds.
+- Improve SSH connection setup and reader management.
+
 ## 0.2.7
 
 - Add read-only MCP stdio server (`figma-handoff mcp`) with `list_projects`, `list_tree`, `get_flow_notes`, `get_frame`, `get_design_system`, and `search_specs`, plus preview screenshot caching and bounded stdin line buffering.
