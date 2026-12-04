@@ -208,6 +208,9 @@
     .storage-note { padding:10px; background:var(--color-bg-brand-primary); border-radius:var(--radius-sm); }
     .toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); z-index:10; max-width:calc(100% - 32px); padding:10px 16px; background:var(--color-neutral-900); color:var(--color-white); border-radius:var(--radius-md); box-shadow:0 4px 16px #0003; font-size:13px; }
     dialog { margin:auto; padding:20px; width:calc(100% - 32px); max-width:440px; border:1px solid var(--color-border-primary); border-radius:var(--radius-md); background:var(--color-bg-primary); color:var(--color-text-primary); }
+    #section-conflict-detail { white-space:pre-line; overflow-wrap:anywhere; margin-bottom:10px; }
+    #section-conflict .actions { gap:8px; flex-wrap:wrap; }
+    #section-conflict button:focus-visible { outline:2px solid var(--color-bg-brand-solid); }
     dialog::backdrop { background:#0006; }
     dialog h2 { font-size:16px; margin-bottom:8px; }
     dialog textarea { width:100%; height:180px; margin:12px 0; padding:8px; font-family:var(--font-mono); }
@@ -339,7 +342,12 @@
     .destination-heading { padding-right:0; }
     .destination:has(#retry-action:not([hidden])) .destination-heading { padding-right:36px; }
     #sync-control { display:flex; flex-wrap:wrap; align-items:center; gap:2px 12px; }
-    #sync-control[hidden] { display:none; }
+    #sync-control[hidden], #bridge-auth[hidden] { display:none; }
+    #bridge-auth { margin-top:8px; display:grid; gap:4px; }
+    #bridge-auth label { font-size:12px; color:var(--color-text-secondary); }
+    #bridge-auth .actions { display:flex; gap:6px; align-items:center; }
+    #bridge-token { flex:1; min-width:0; padding:6px 8px; border:1px solid var(--color-border-secondary); border-radius:var(--radius-sm); font-family:var(--font-mono); font-size:12px; background:var(--color-bg-primary); color:var(--color-text-primary); }
+    #connect-bridge { padding:6px 10px; border:1px solid var(--color-border-secondary); border-radius:var(--radius-sm); background:var(--color-bg-secondary); color:var(--color-text-primary); font-size:12px; font-weight:500; cursor:pointer; }
     #delivery-note:empty { display:none; }
     #btn-export { min-height:44px; }
     .delivery-options { display:flex; flex-wrap:wrap; gap:4px 16px; border:0; padding:0; margin:0 0 4px; }
@@ -362,6 +370,7 @@
     <details class="destination-path"><summary data-i18n="pathTitle">Thư mục lưu</summary><code id="output-directory">…</code></details>
     <p id="connection-error" role="status"></p>
     <div class="actions" id="connection-actions" hidden><code>figma-handoff start</code><button id="copy-command" type="button" class="icon-button" data-icon-label="copyCommand"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg></button></div>
+    <div id="bridge-auth" hidden><label for="bridge-token" data-i18n="bridgeTokenLabel"></label><div class="actions"><input id="bridge-token" type="password" autocomplete="off" spellcheck="false" placeholder="Token from figma-handoff start"><button id="connect-bridge" type="button" data-i18n="connectBridge"></button></div></div>
     <div id="sync-control">
       <label><input type="checkbox" id="allow-sync" aria-describedby="cli-state"> <span data-i18n="allowSync"></span></label>
       <p id="cli-state" role="status"></p>
@@ -452,6 +461,19 @@
     <section class="explain-section"><h3 data-i18n="scaleShort"></h3><div class="scale-explainer"><div><strong>1×</strong><span data-i18n="scaleOne"></span></div><div><strong>2×</strong><span data-i18n="scaleTwo"></span></div><div><strong>3×</strong><span data-i18n="scaleThree"></span></div></div></section>
     <section class="explain-section"><h3 data-i18n="forceShort"></h3><p data-i18n="forceOff"></p><p class="explain-warning" data-i18n="forceOn"></p></section>
   </div>
+  <dialog id="section-conflict" aria-labelledby="section-conflict-title" aria-describedby="section-conflict-detail">
+    <form method="dialog">
+      <h2 id="section-conflict-title"></h2>
+      <p id="section-conflict-detail"></p>
+      <label for="previous-section" id="previous-section-label"></label>
+      <select id="previous-section"></select>
+      <div class="actions">
+        <button value="cancel" id="section-cancel" autofocus></button>
+        <button value="keep" id="section-keep"></button>
+        <button value="replace" id="section-replace"></button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="copy-dialog" aria-labelledby="manual-copy-title"><h2 id="manual-copy-title" data-i18n="manualCopyTitle"></h2><p data-i18n="manualCopyHint"></p><textarea id="manual-copy" readonly aria-label="Content to copy"></textarea><button id="close-copy" type="button" data-i18n="closeCopy"></button></dialog>
 
   <script>
@@ -511,6 +533,8 @@
     });
     translations.syncHelp = {vi:"Bật Cho phép sync/export từ CLI để cấp quyền điều khiển file này từ terminal. Hiện dùng figma-handoff sync để kiểm tra mọi trang ở 2×, bỏ qua màn hình không đổi. Giữ plugin và bridge mở; tắt checkbox để thu hồi quyền. Cần bật lại sau khi khởi động lại.",en:"Enable Allow CLI sync/export to let terminal commands export this file. Currently, figma-handoff sync checks all pages at 2× and skips unchanged screens. Keep the plugin and bridge open; uncheck to revoke access. Enable again after restarting."};
     translations.allowSync = {vi:"Cho phép sync/export từ CLI",en:"Allow CLI sync/export"};
+    translations.bridgeTokenLabel = {vi:"Token xác thực bridge (copy từ Terminal):",en:"Bridge auth token (from terminal):"};
+    translations.connectBridge = {vi:"Kết nối",en:"Connect"};
     translations.helpTitle = {vi:"Kết nối với máy của bạn",en:"Connect to your computer"};
     translations.s17 = {vi:"Export thiết kế",en:"Export designs"};
     const exact = Object.fromEntries(Object.values(translations).map(v => [v.vi, v.en]));
@@ -641,10 +665,12 @@
       document.getElementById('sync-control').title = words('Nhớ quyền CLI cho file và project này trên máy này; tắt để thu hồi quyền.','Remember CLI permission for this file and project on this device; uncheck to revoke access.');
       checkServer();
     }
+    let bridgeToken = "";
+    function bridgeHeaders(extra = {}) { return bridgeToken ? { ...extra, Authorization: 'Bearer ' + bridgeToken } : { ...extra }; }
     let syncToken = null, documentId = null, documentFileKey = null, documentEngineRevision = null, syncJob = null;
     let trustedProjects = new Set(), pendingCompletion = null, exportForce = false;
     async function syncRequest(route, extra={}) {
-      const response = await fetch(BRIDGE_URL+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({project_id:projectId,documentId,token:syncToken,...extra}),signal:AbortSignal.timeout(4000)});
+      const response = await fetch(BRIDGE_URL+route,{method:'POST',headers:bridgeHeaders({'Content-Type':'application/json'}),body:JSON.stringify({project_id:projectId,documentId,token:syncToken,...extra}),signal:AbortSignal.timeout(4000)});
       const data = await response.json(); if(!response.ok) { const error = new Error(data.error || 'Sync failed'); error.status = response.status; throw error; } return data;
     }
     let cliProblem = "";
@@ -762,10 +788,30 @@
 
     async function checkServer() {
       try {
-        const res = await fetch(`${BRIDGE_URL}/health`, { method: "GET", signal: AbortSignal.timeout(4000) });
+        const authHeaders = typeof bridgeHeaders === 'function' ? bridgeHeaders() : {};
+        const res = await fetch(`${BRIDGE_URL}/health`, { method: "GET", headers: authHeaders, signal: AbortSignal.timeout(4000) });
         if (res.ok) {
           const health = await res.json();
           if (health.protocol_version !== 1) throw new Error("VERSION_MISMATCH");
+          if (health.auth_required && !health.authenticated) {
+            if (bridgeToken) {
+              bridgeToken = "";
+              parent.postMessage({ pluginMessage: { type: "SET_BRIDGE_TOKEN", token: "" } }, "*");
+            }
+            document.getElementById("bridge-auth").hidden = false;
+            document.getElementById("connection-actions").hidden = true;
+            document.getElementById("retry-action").hidden = false;
+            document.getElementById("project-name").hidden = true;
+            document.querySelector(".destination-path").hidden = true;
+            document.getElementById("connection-error").textContent = words("Bridge đang bật xác thực. Dán Token hiển thị ở lệnh figma-handoff start để kết nối.", "Bridge requires authentication. Paste the Token shown by figma-handoff start to connect.");
+            isServerOnline = false;
+            serverBadge.className = "badge badge-offline";
+            serverBadge.innerText = words("Cần token", "Token required");
+            renderCliState();
+            updateButtonState();
+            return;
+          }
+          document.getElementById("bridge-auth").hidden = true;
           if (projectId !== health.project_id) { syncToken = null; document.getElementById('allow-sync').checked = false; }
           projectId = health.project_id;
           document.getElementById("project-name").textContent = translate(`Project: ${health.project_name || health.project_id}`);
@@ -788,6 +834,7 @@
           throw new Error(`HTTP ${res.status}`);
         }
       } catch (err) {
+        document.getElementById("bridge-auth").hidden = true;
         document.getElementById("connection-error").textContent = err.message === "VERSION_MISMATCH"
           ? words("Bridge khác phiên bản. Dừng bridge và chạy lại figma-handoff start.","Bridge version mismatch. Stop it and rerun figma-handoff start.")
           : words("Chạy lệnh bên dưới trên máy này để kết nối. Nếu bridge đã chạy, kiểm tra quyền truy cập mạng local.","Start the bridge on this computer using the command below. If it is running, check local-network permissions.") + (err.message.startsWith("HTTP") ? ` (${err.message})` : "");
@@ -886,6 +933,15 @@
     document.getElementById("install-command").textContent = installCommand;
     document.getElementById("copy-install").onclick = () => copyText(installCommand);
     document.getElementById("retry").onclick = checkServer;
+    function applyBridgeToken() {
+      const value = document.getElementById("bridge-token").value.trim();
+      if (!value) return;
+      bridgeToken = value;
+      parent.postMessage({ pluginMessage: { type: "SET_BRIDGE_TOKEN", token: value } }, "*");
+      checkServer();
+    }
+    document.getElementById("connect-bridge").onclick = applyBridgeToken;
+    document.getElementById("bridge-token").addEventListener("keydown", e => { if (e.key === "Enter") applyBridgeToken(); });
     document.getElementById("copy-command").onclick = () => copyText("figma-handoff start");
     document.getElementById("copy-help-command").onclick = () => copyText("figma-handoff start");
     document.getElementById("copy-log").onclick = () => copyText(logEntries.map(e => translate(e.value)).join("\n"));
@@ -899,12 +955,54 @@
     setInterval(checkServer, 5000);
 
     // Reliable upload helper with retry
+    let sectionReplacement = null;
+    async function sectionRequest(route, payload) {
+      const response = await fetch(BRIDGE_URL + route, {
+        method: "POST", headers: bridgeHeaders({"Content-Type":"application/json"}),
+        body: JSON.stringify({...payload, project_id:exportProjectId}),
+        signal: AbortSignal.timeout(10000)
+      });
+      if (route === "/section/conflicts" && response.status === 404) return {candidates:[]};
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+      return result;
+    }
+
+    async function confirmSectionConflict(identity, candidates) {
+      const dialog = document.getElementById("section-conflict");
+      const select = document.getElementById("previous-section");
+      const replace = document.getElementById("section-replace");
+      document.getElementById("section-conflict-title").textContent = words("Đã có bản export cho section này", "An export already exists for this section");
+      document.getElementById("section-conflict-detail").textContent =
+        identity.node_path.map(node => node.name).join(" / ") + ` · ${runOptions.platform}
+` +
+        words("Bản cũ chỉ được chuyển vào thư mục lưu trữ sau khi bản mới lưu xong.", "The previous export moves to an archive after the new one is saved.");
+      document.getElementById("previous-section-label").textContent = words("Bản export trước", "Previous export");
+      document.getElementById("section-cancel").textContent = words("Hủy", "Cancel");
+      document.getElementById("section-keep").textContent = words("Giữ cả hai", "Keep both");
+      replace.textContent = words("Thay thế bản cũ", "Replace previous export");
+      select.replaceChildren();
+      if (candidates.length > 1) select.add(new Option(words("Chọn bản cần thay", "Choose the export to replace"), ""));
+      for (const [index, candidate] of candidates.entries()) select.add(new Option(candidate.path, String(index)));
+      replace.disabled = !select.value;
+      select.onchange = () => { replace.disabled = !select.value; };
+      dialog.returnValue = "cancel";
+      await new Promise(resolve => {
+        dialog.addEventListener("close", resolve, {once:true});
+        dialog.showModal();
+      });
+      if (dialog.returnValue === "replace" && select.value !== "") {
+        const previous = candidates[Number(select.value)];
+        sectionReplacement = {...identity, previousId:previous.id, previousPath:previous.path};
+      }
+      return dialog.returnValue === "cancel";
+    }
     async function uploadPayloadWithRetry(endpoint, bodyObj, retries = 2) {
       for (let attempt = 1; attempt <= retries; attempt++) {
         try {
           const res = await fetch(`${BRIDGE_URL}${endpoint}`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: bridgeHeaders({ "Content-Type": "application/json" }),
             signal: AbortSignal.timeout(60000),
             body: JSON.stringify({ ...bodyObj, project_id: exportProjectId })
           });
@@ -922,11 +1020,30 @@
     window.onmessage = async (event) => {
       const msg = event.data.pluginMessage;
       if (!msg) return;
-      if (!["LANGUAGE", "STATUS_UPDATE", "DOCUMENT_ID", "CLI_PERMISSION"].includes(msg.type) && (!isExporting || msg.runId !== activeRunId)) return;
+      if (!["LANGUAGE", "STATUS_UPDATE", "DOCUMENT_ID", "CLI_PERMISSION", "BRIDGE_TOKEN"].includes(msg.type) && (!isExporting || msg.runId !== activeRunId)) return;
 
+      if (msg.type === 'BRIDGE_TOKEN') { bridgeToken = msg.token || ""; document.getElementById("bridge-token").value = bridgeToken; checkServer(); return; }
       if (msg.type === 'CLI_PERMISSION') { trustedProjects = new Set(msg.projects || []); renderCliState(); return; }
       if (msg.type === "DOCUMENT_ID") { documentId=msg.documentId;documentFileKey=msg.fileKey;documentEngineRevision=msg.engineRevision; renderCliState(); return; }
       if (msg.type === "LANGUAGE") { setLanguage(msg.language); }
+      else if (msg.type === "SECTION_CONFLICT_CHECK") {
+        const identity = {document:msg.document, node_path:msg.node_path};
+        const decision = {type:"SECTION_CONFLICT_RESULT", runId:msg.runId};
+        try {
+          const {candidates} = await sectionRequest("/section/conflicts", identity);
+          if (candidates.length) decision.cancel = await confirmSectionConflict(identity, candidates);
+        } catch (error) { decision.error = error.message; }
+        parent.postMessage({pluginMessage:decision}, "*");
+      }
+      else if (msg.type === "EXPORT_CANCELLED") {
+        startedAt = 0;
+        isExporting = false;
+        phase = "ready";
+        renderProgress();
+        setControlsDisabled(false);
+        updateButtonState();
+        btnExport.focus();
+      }
       else if (msg.type === "CHECK_SCREEN") {
         if (exportDelivery === "zip") {
           stats.checked++; renderProgress();
@@ -938,7 +1055,7 @@
           const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
           const snapshot = JSON.stringify(canonical(JSON.parse(msg.snapshot)));
           const response = await fetch(`${BRIDGE_URL}/check`, {
-            method: "POST", headers: { "Content-Type": "application/json" },
+            method: "POST", headers: bridgeHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify({ project_id: exportProjectId, document: msg.document, node_path: msg.node_path, snapshot })
           });
           if (!response.ok) {
@@ -1055,6 +1172,21 @@
           updateButtonState();
           return;
         }
+        if (sectionReplacement) {
+          try {
+            const result = await sectionRequest("/section/replace", sectionReplacement);
+            addLog(words("Đã lưu bản cũ vào", "Previous export archived at") + " " + result.backup, "info");
+          } catch (error) {
+            showExportError(error.message);
+            addLog(error.message, "error");
+            isExporting = false;
+            phase = "error";
+            renderProgress();
+            setControlsDisabled(false);
+            updateButtonState();
+            return;
+          }
+        }
         finishSync(undefined,msg.profile);
         if(exportDelivery === "zip") {
           try {
@@ -1107,6 +1239,7 @@
       // Figma iframe environments may not expose the secure-context randomUUID API.
       activeRunId = `export-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       exportDelivery = delivery;
+      sectionReplacement = null;
       zipFiles.clear();
       if (zipURL) { URL.revokeObjectURL(zipURL); zipURL = null; }
       document.getElementById("zip-download").hidden = true;
@@ -1129,7 +1262,7 @@
       renderSummary();
       exportProjectId = projectId;
       exportForce = cliJob?.target ? !!cliJob.force : fromSync ? false : document.getElementById("force-export").checked;
-      parent.postMessage({ pluginMessage: { type: "START_EXPORT", runId: activeRunId, scope: scope, scale: scale, target:cliJob?.target, allowPairedFile:cliJob?.allowPairedFile, force: exportForce, platform, generatedCssMode: cliJob ? (cliJob.cssDuringScreenshot ? "use" : "verify") : "off" } }, "*");
+      parent.postMessage({ pluginMessage: { type: "START_EXPORT", runId: activeRunId, scope: scope, scale: scale, target:cliJob?.target, allowPairedFile:cliJob?.allowPairedFile, force: exportForce, platform, confirmSectionConflict: !fromSync && exportDelivery === "local", generatedCssMode: cliJob ? (cliJob.cssDuringScreenshot ? "use" : "verify") : "off" } }, "*");
     };
     btnExport.onclick = event => { if(event.isTrusted) startExport(); };
     parent.postMessage({pluginMessage:{type:'GET_DOCUMENT'}},'*');

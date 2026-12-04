@@ -74,10 +74,27 @@ Every ZIP export renders the selected screens again. ZIP mode does not read loca
 
 1. Run `figma-handoff start` on the **same computer** as Figma and leave the terminal open.
 2. Choose **Save to project** in the plugin.
-3. Check the displayed project and output directory before exporting.
-4. Choose scope and image size, then export. Stop the bridge with Ctrl+C when finished.
+3. Copy the **Token** printed by `figma-handoff start` into the plugin's bridge token prompt when asked (remembered locally for that bridge session).
+4. Check the displayed project and output directory before exporting.
+5. Choose scope and image size, then export. Stop the bridge with Ctrl+C when finished.
 
-The bridge listens on loopback port 3055. If busy, the CLI offers Stop or Exit; it never force-kills a listener automatically. If a browser blocks local access, allow local-network access or use Figma Desktop. The plugin includes Retry and copyable setup commands.
+The bridge listens on loopback port 3055 and requires the per-session Bearer token for project metadata and uploads. If busy, the CLI offers Stop or Exit; it never force-kills a listener automatically. If a browser blocks local access, allow local-network access or use Figma Desktop. The plugin includes Retry and copyable setup commands.
+
+## Connect to a shared team export server (MCP)
+
+Developers who only need to read already-exported specs from a shared server do **not** need the Figma plugin or Python:
+
+```sh
+figma-handoff connect --host <SERVER_HOST> --port <PORT>
+```
+
+`figma-handoff connect`:
+- Generates or selects a dedicated SSH key (default `~/.ssh/figma_handoff_ed25519`).
+- Tests the read-only `figma-handoff mcp` connection over SSH.
+- If access is not granted yet, prints your public key (`ssh-ed25519 ...`) to send to your team admin.
+- Once authorized, prints or updates MCP configs for Claude Code (`~/.claude.json`) and Codex CLI (`~/.codex/config.toml`).
+
+Server admins can manage read-only keys securely with `figma-handoff readers <list|add|set-scope|revoke|lint>` and serve exports via `figma-handoff mcp --config /path/to/mcp.json`.
 
 ## Storage and incremental export
 

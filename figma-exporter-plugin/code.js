@@ -1764,10 +1764,24 @@ async function waitForExportTarget(nodeId, timeoutMs = 30000) {
   }
 }
 
+let sectionDecision;
+function confirmSectionExport(node) {
+  return new Promise(resolve => {
+    sectionDecision = resolve;
+    sendUI({ type: "SECTION_CONFLICT_CHECK", ...exportIdentity(node) });
+  });
+}
+
 figma.ui.onmessage = async (msg) => {
   if (msg.type === "SET_LANGUAGE") {
     language = msg.language === "en" ? "en" : "vi";
     await figma.clientStorage.setAsync("exportLanguage", language);
+  } else if (msg.type === "SECTION_CONFLICT_RESULT") {
+    if (sectionDecision && msg.runId === activeRunId) {
+      const decide = sectionDecision;
+      sectionDecision = null;
+      decide(msg);
+    }
   } else if (msg.type === "CHECK_RESULT") {
     if (checkResolver) checkResolver(msg);
   } else if (msg.type === "SCREEN_UPLOAD_ACK") {
@@ -1782,9 +1796,13 @@ figma.ui.onmessage = async (msg) => {
     const next = projects.filter(id => id !== msg.projectId);
     if (msg.enabled) next.push(msg.projectId);
     await figma.clientStorage.setAsync(key, next);
+  } else if (msg.type === "SET_BRIDGE_TOKEN") {
+    await figma.clientStorage.setAsync('bridgeToken', typeof msg.token === 'string' ? msg.token.trim() : '');
   } else if (msg.type === "GET_DOCUMENT") {
     const projects = await figma.clientStorage.getAsync('cliProjects:' + localDocumentId) || [];
+    const bridgeToken = await figma.clientStorage.getAsync('bridgeToken') || '';
     sendUI({type:'CLI_PERMISSION', projects});
+    sendUI({type:'BRIDGE_TOKEN', token: bridgeToken});
     sendUI({type:"DOCUMENT_ID", engineRevision:"platform-export-v1", documentId:figma.fileKey || localDocumentId, fileKey:figma.fileKey || null});
   } else if (msg.type === "START_EXPORT") {
     if (activeRunId || typeof msg.runId !== "string" || !msg.runId) return;
@@ -1808,9 +1826,17 @@ figma.ui.onmessage = async (msg) => {
       sendUI({type:'PROGRESS_UPDATE',message:`Target: ${target.name} (${target.id})`});
       await processNode(target, [], scale);
     } else if (scope === "selection") {
-      const selection = figma.currentPage.selection;
+      const selection = [...figma.currentPage.selection];
       if (!selection || selection.length === 0) {
         throw new Error(localized("Vui lòng chọn ít nhất 1 mục trên canvas!","Select at least one item on the canvas."));
+      }
+      if (msg.confirmSectionConflict && selection.length === 1 && selection[0].type === "SECTION") {
+        const decision = await confirmSectionExport(selection[0]);
+        if (decision.error) throw new Error(decision.error);
+        if (decision.cancel) {
+          sendUI({ type: "EXPORT_CANCELLED" });
+          return;
+        }
       }
       for (const item of selection) {
         await processNode(item, [], scale);

@@ -1,10 +1,38 @@
-import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, statSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, statSync, realpathSync, rmSync } from 'node:fs';
 import { resolve, dirname, basename, relative, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { select, text, confirm, isCancel } from '@clack/prompts';
 
 export const registryFile = process.env.FIGMA_EXPORT_REGISTRY || join(homedir(), '.config', 'figma-export', 'projects.json');
+export function bridgeStatePath(port) {
+  return join(dirname(process.env.FIGMA_EXPORT_REGISTRY || registryFile), `bridge-${port}.json`);
+}
+export function writeBridgeSession({ port, pid = process.pid, token, projectId }) {
+  const file = bridgeStatePath(port);
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ port, pid, token, projectId }, null, 2) + '\n', { mode: 0o600 });
+  renameSync(tmp, file);
+}
+export function readBridgeToken(port) {
+  if (process.env.FIGMA_BRIDGE_TOKEN) return process.env.FIGMA_BRIDGE_TOKEN;
+  const file = bridgeStatePath(port);
+  if (!existsSync(file)) return null;
+  try {
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    return typeof data?.token === 'string' && data.token ? data.token : null;
+  } catch {
+    return null;
+  }
+}
+export function removeBridgeSession(port) {
+  try { rmSync(bridgeStatePath(port), { force: true }); } catch {}
+}
+export function bridgeAuthHeaders(port, extra = {}) {
+  const token = readBridgeToken(port);
+  return token ? { Authorization: `Bearer ${token}`, ...extra } : { ...extra };
+}
 function readRegistry() {
   if (!existsSync(registryFile)) return { version: 1, projects: [], removedProjects: [] };
   const data = JSON.parse(readFileSync(registryFile, 'utf8'));
@@ -68,7 +96,7 @@ async function bridgeHealth() {
   const port = Number(process.env.FIGMA_EXPORT_PORT || 3055);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid bridge port.');
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(3000) });
+    const response = await fetch(`http://127.0.0.1:${port}/health`, { headers: bridgeAuthHeaders(port), signal: AbortSignal.timeout(3000) });
     if (!response.ok) throw new Error(`Bridge health returned HTTP ${response.status}; stop the bridge before removing a project.`);
     return await response.json();
   } catch (error) {

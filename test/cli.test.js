@@ -56,7 +56,8 @@ test('start and serve both launch the bridge for a registered project', async ()
      child.once('error', error => { clearTimeout(timer); reject(error); });
      child.once('exit', code => { clearTimeout(timer); reject(new Error(`Bridge exited: ${code}`)); });
     });
-    const health = await fetch(`http://127.0.0.1:${port}/health`).then(r => r.json());
+    const session = JSON.parse(readFileSync(join(dir, `bridge-${port}.json`), 'utf8'));
+    const health = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Authorization: `Bearer ${session.token}` } }).then(r => r.json());
     assert.equal(health.project_id, JSON.parse(readFileSync(env.FIGMA_EXPORT_REGISTRY)).projects[0].projectId);
    } finally { child.kill('SIGTERM'); await closed; }
   }

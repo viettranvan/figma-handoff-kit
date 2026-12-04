@@ -1,12 +1,28 @@
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, realpathSync, lstatSync } from 'node:fs';
 import { resolve, relative, dirname, basename, isAbsolute, sep } from 'node:path';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID, randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 const hash = data => createHash('sha256').update(data).digest('hex');
 const sanitize = name => { const value = String(name).replace(/[\\/*?:"<>|]/g, '_').trim(); if (['', '.', '..'].includes(value)) return 'unnamed'; let prefix = ''; for (const char of value) { if (Buffer.byteLength(prefix + char) > 120) return prefix + '--' + hash(value).slice(0, 12); prefix += char; } return value; };
 const load = (path, fallback) => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : fallback;
 const atomic = (path, value) => { writeFileSync(path + '.tmp', JSON.stringify(value, null, 2)); renameSync(path + '.tmp', path); };
-export function createBridge({ output, projectId, root }) {
+const ALLOWED_ORIGINS = new Set(['null', 'https://www.figma.com', 'https://figma.com']);
+const ALLOWED_HOST = /^(localhost|127\.0\.0\.1)(:\d+)?$/i;
+
+function tokensMatch(expected, actual) {
+  if (typeof actual !== 'string' || !actual) return false;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(actual, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+function extractToken(req) {
+  const auth = req.headers.authorization;
+  if (typeof auth === 'string' && auth.startsWith('Bearer ')) return auth.slice(7).trim();
+  const header = req.headers['x-bridge-token'];
+  return typeof header === 'string' ? header.trim() : '';
+}
+
+export function createBridge({ output, projectId, root, bridgeToken = randomBytes(24).toString('base64url') }) {
   output = resolve(output);
   mkdirSync(output, { recursive: true });
   output = realpathSync(output);
@@ -48,6 +64,47 @@ export function createBridge({ output, projectId, root }) {
     atomic(file, manifest);
     return dest;
   }
+  function replaceSection(payload, commit) {
+    if (payload.project_id !== projectId) throw new Error('Project changed; reconnect plugin before exporting');
+    const file = safe(output, 'export-manifest.json');
+    const manifest = load(file, null);
+    if (!manifest) return { candidates: [] };
+    if (manifest.projectId !== projectId) throw new Error('Output belongs to another project');
+    const doc = Object.hasOwn(manifest.documents, payload.document?.id) && manifest.documents[payload.document.id];
+    const section = payload.node_path?.at(-1);
+    const parent = payload.node_path?.at(-2);
+    if (!doc || !section?.id || !parent?.id) return { candidates: [] };
+    const current = Object.hasOwn(doc.nodes, section.id) && doc.nodes[section.id];
+    if (!commit && current && existsSync(safe(output, current.path))) return { candidates: [] };
+    const candidates = Object.entries(doc.nodes)
+      .filter(([id, entry]) => id !== section.id && entry.parentId === parent.id && entry.name === section.name &&
+        dirname(entry.path) === doc.nodes[parent.id]?.path &&
+        Object.values(doc.nodes).some(child => child.parentId === id || child.path.startsWith(entry.path + '/')) &&
+        existsSync(safe(output, entry.path)))
+      .map(([id, entry]) => ({ id, path: entry.path }));
+    if (!commit) return { candidates };
+    const previous = candidates.find(candidate => candidate.id === payload.previousId && candidate.path === payload.previousPath);
+    if (!previous || !current || current.parentId !== parent.id || current.name !== section.name ||
+        !Object.values(doc.nodes).some(child => child.path.startsWith(current.path + '/') &&
+          existsSync(safe(output, child.path + '/.export-checkpoint.json')))) {
+      throw new Error('Section changed or the new export is incomplete. The previous export was kept.');
+    }
+    const source = safe(output, previous.path);
+    const archive = safe(dirname(output), '.' + basename(output) + '-section-archive');
+    mkdirSync(archive, { recursive: true });
+    const backup = safe(archive, randomUUID() + '-' + basename(source));
+    renameSync(source, backup);
+    try {
+      for (const [id, entry] of Object.entries(doc.nodes)) {
+        if (entry.path === previous.path || entry.path.startsWith(previous.path + '/')) delete doc.nodes[id];
+      }
+      atomic(file, manifest);
+    } catch (error) {
+      renameSync(backup, source);
+      throw error;
+    }
+    return { backup };
+  }
   function unchanged(payload, dest) {
     try {
       const state = load(safe(dest, '.export-checkpoint.json'), null);
@@ -88,16 +145,32 @@ export function createBridge({ output, projectId, root }) {
   let queue = Promise.resolve();
   let session = null;
   let job = null;
-  return createServer(async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
     const send = (status, value) => { res.writeHead(status); res.end(JSON.stringify(value)); };
+    const host = String(req.headers.host || '');
+    if (!ALLOWED_HOST.test(host)) return send(403, { error: 'Forbidden host' });
+    const origin = req.headers.origin;
+    if (origin !== undefined) {
+      if (!ALLOWED_ORIGINS.has(origin)) return send(403, { error: 'Forbidden origin' });
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Bridge-Token');
     if (req.method === 'OPTIONS') return send(204, {});
-    if (req.method === 'GET' && ['/', '/health'].includes(req.url)) return send(200, { status: 'ok', exports_dir: output, project_id: projectId, project_name: basename(root), project_root: root, runtime: 'node', protocol_version: 1, capabilities: ['target-export-v1', 'platform-export-v1'] });
+    const authenticated = tokensMatch(bridgeToken, extractToken(req));
+    if (req.method === 'GET' && ['/', '/health'].includes(req.url)) {
+      if (!authenticated) {
+        return send(200, { status: 'ok', runtime: 'node', protocol_version: 1, auth_required: true, authenticated: false });
+      }
+      return send(200, { status: 'ok', exports_dir: output, project_id: projectId, project_name: basename(root), project_root: root, runtime: 'node', protocol_version: 1, capabilities: ['target-export-v1', 'platform-export-v1'], auth_required: true, authenticated: true });
+    }
+    if (!authenticated) return send(401, { error: 'Unauthorized: bridge token required' });
     if (req.method === 'GET' && req.url === '/sync/status') return send(200, { job, connected: !!session && Date.now() - session.seen < 10000, fileKey: session?.fileKey || null, documentId: session?.documentId || null, engineRevision: session?.engineRevision || null });
-    if (req.method !== 'POST'  || !['/check', '/save', '/save-notes', '/sync/pair', '/sync/poll', '/sync/start', '/sync/result', '/sync/unpair'].includes(req.url)) return send(404, { error: 'Not found' });
+    if (req.method !== 'POST'  || !['/check', '/save', '/save-notes', '/section/conflicts', '/section/replace', '/sync/pair', '/sync/poll', '/sync/start', '/sync/result', '/sync/unpair'].includes(req.url)) return send(404, { error: 'Not found' });
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    if (!contentType.startsWith('application/json')) return send(415, { error: 'Content-Type must be application/json' });
     try {
       const chunks = []; let size = 0;
       for await (const chunk of req) { size += chunk.length; if (size > 128 * 1024 * 1024) throw new Error('Upload exceeds 128 MiB'); chunks.push(chunk); }
@@ -151,6 +224,7 @@ export function createBridge({ output, projectId, root }) {
         }
       }
       const task = queue.then(() => {
+        if (req.url === '/section/conflicts' || req.url === '/section/replace') return replaceSection(payload, req.url === '/section/replace');
         const dest = target(payload);
         if (req.url === '/check') {
           if (typeof payload.snapshot === 'string') payload.content_hash = hash(payload.snapshot);
@@ -183,4 +257,6 @@ export function createBridge({ output, projectId, root }) {
       send(200, await task);
     } catch (error) { send(400, { success: false, error: error.message }); }
   });
+  server.bridgeToken = bridgeToken;
+  return server;
 }

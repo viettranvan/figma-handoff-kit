@@ -10,9 +10,18 @@ test('Node bridge preserves identity, checks hashes, writes binary/notes/catalog
  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
  const url = `http://127.0.0.1:${server.address().port}`;
  const payload = { project_id: 'test', document: { id: 'file', name: 'Copy' }, node_path: [{ id: '1:2', name: 'Screen' }], content_hash: 'before' };
- const post = async (path, data = payload) => { const response = await fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }); return { status: response.status, ...await response.json() }; };
+ const post = async (path, data = payload) => { const response = await fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${server.bridgeToken}` }, body: JSON.stringify(data) }); return { status: response.status, ...await response.json() }; };
  try {
-  assert.equal((await (await fetch(url + '/health')).json()).runtime, 'node');
+  const publicHealth = await (await fetch(url + '/health')).json();
+  assert.equal(publicHealth.runtime, 'node');
+  assert.equal(publicHealth.auth_required, true);
+  assert.equal(publicHealth.authenticated, false);
+  assert.equal(publicHealth.project_id, undefined);
+  assert.equal(publicHealth.project_root, undefined);
+  assert.equal(publicHealth.exports_dir, undefined);
+  const authHealth = await (await fetch(url + '/health', { headers: { Authorization: `Bearer ${server.bridgeToken}` } })).json();
+  assert.equal(authHealth.authenticated, true);
+  assert.equal(authHealth.project_id, 'test');
   const hashed = await post('/check', { ...payload, snapshot: '123456789' });
   assert.equal(hashed.hash, '15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225');
   assert.equal((await post('/check')).unchanged, false);
@@ -43,7 +52,7 @@ test('same Figma document can export independently to A and B; copied manifests 
   for (const server of servers) await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const payload = { document:{id:'same-figma-file',name:'Design'},node_path:[{id:'1:2',name:'Screen'}],snapshot:'same-design' };
   const post = async (index, project, route='/check') => {
-   const r = await fetch(`http://127.0.0.1:${servers[index].address().port}${route}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,project_id:project,files:[{name:'spec.json',content:'{}'}]})});
+   const r = await fetch(`http://127.0.0.1:${servers[index].address().port}${route}`,{method:'POST',headers:{'Content-Type':'application/json', Authorization: `Bearer ${servers[index].bridgeToken}`},body:JSON.stringify({...payload,project_id:project,files:[{name:'spec.json',content:'{}'}]})});
    return { status:r.status,...await r.json() };
   };
   assert.equal((await post(0,'A','/save')).status,200);
@@ -58,5 +67,108 @@ test('same Figma document can export independently to A and B; copied manifests 
  } finally {
   for (const server of servers) await new Promise(resolve=>server.close(resolve));
   rmSync(dir,{recursive:true,force:true});
+ }
+});
+
+test('section replacement is scoped to sibling exports and archives only after a new save', async () => {
+ const output = mkdtempSync(join(tmpdir(), 'figma-replace-'));
+ const server = createBridge({ output, projectId: 'test', root: output });
+ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+ const document = {id:'copy:android', name:'Copy'};
+ const section = id => [{id:'page', name:'Design'}, {id, name:'Analytics'}];
+ const send = async (route, payload) => {
+  const response = await fetch(`http://127.0.0.1:${server.address().port}${route}`, {
+   method:'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${server.bridgeToken}` }, body:JSON.stringify({project_id:'test',document,...payload})
+  });
+  return {status:response.status,...await response.json()};
+ };
+ const save = id => send('/save',{node_path:[...section(id),{id:id+'-screen',name:'Screen'}],
+  content_hash:'snapshot', files:[{name:'spec.json',content:id}]});
+ try {
+  const old = await save('old');
+  assert.equal(old.status,200);
+  assert.deepEqual((await send('/section/conflicts',{node_path:section('old')})).candidates,[]);
+  assert.deepEqual((await send('/section/conflicts',{node_path:section('new'),document:{id:'copy:ios'}})).candidates,[]);
+  const found = await send('/section/conflicts',{node_path:section('new')});
+  assert.equal(found.candidates.length,1);
+  const payload = {node_path:section('new'),previousId:'old',previousPath:found.candidates[0].path};
+  assert.equal((await send('/section/replace',payload)).status,400);
+  assert.equal(readFileSync(join(old.saved_to,'spec.json'),'utf8'),'old');
+  const current = await save('new');
+  assert.equal(readFileSync(join(old.saved_to,'spec.json'),'utf8'),'old');
+  const replaced = await send('/section/replace',payload);
+  assert.equal(replaced.status,200,replaced.error);
+  assert.throws(()=>readFileSync(join(old.saved_to,'spec.json')), {code:'ENOENT'});
+  assert.equal(readFileSync(join(current.saved_to,'spec.json'),'utf8'),'new');
+  const nodes = JSON.parse(readFileSync(join(output,'export-manifest.json'),'utf8')).documents[document.id].nodes;
+  assert.equal(nodes.old,undefined);
+  assert.equal(nodes['old-screen'],undefined);
+  assert.ok(nodes.new);
+  rmSync(replaced.backup,{recursive:true});
+ } finally {
+  await new Promise(resolve => server.close(resolve));
+  rmSync(output,{recursive:true});
+ }
+});
+
+test('bridge blocks unauthenticated requests, evil origins, non-JSON posts, and non-localhost hosts', async () => {
+ const output = mkdtempSync(join(tmpdir(), 'figma-sec-'));
+ const server = createBridge({ output, projectId: 'secret-id', root: output });
+ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+ const port = server.address().port;
+ const url = `http://127.0.0.1:${port}`;
+ try {
+  // Evil cross-origin GET/OPTIONS/POST rejected with 403 and no ACAO header
+  const evilHealth = await fetch(url + '/health', { headers: { Origin: 'https://evil.example' } });
+  assert.equal(evilHealth.status, 403);
+  assert.equal(evilHealth.headers.get('access-control-allow-origin'), null);
+
+  const evilPost = await fetch(url + '/save-notes', {
+   method: 'POST',
+   headers: { Origin: 'https://evil.example', 'Content-Type': 'text/plain' },
+   body: JSON.stringify({ project_id: 'secret-id' })
+  });
+  assert.equal(evilPost.status, 403);
+
+  // Sandboxed iframe Origin: null without token is rejected with 401 on POST and /sync/status
+  const noTokenPost = await fetch(url + '/save-notes', {
+   method: 'POST',
+   headers: { Origin: 'null', 'Content-Type': 'application/json' },
+   body: JSON.stringify({ project_id: 'secret-id' })
+  });
+  assert.equal(noTokenPost.status, 401);
+  assert.equal(noTokenPost.headers.get('access-control-allow-origin'), 'null');
+  assert.equal((await fetch(url + '/sync/status')).status, 401);
+
+  // Valid token with text/plain (CORS simple request) is rejected with 415
+  const textPlain = await fetch(url + '/check', {
+   method: 'POST',
+   headers: { Origin: 'null', 'Content-Type': 'text/plain', Authorization: `Bearer ${server.bridgeToken}` },
+   body: JSON.stringify({ project_id: 'secret-id' })
+  });
+  assert.equal(textPlain.status, 415);
+
+  // Non-localhost Host header (DNS rebinding) rejected with 403 via raw HTTP
+  const http = await import('node:http');
+  const hostStatus = await new Promise((resolve, reject) => {
+   const req = http.request({ host: '127.0.0.1', port, path: '/health', method: 'GET', headers: { Host: 'evil.example:3055' } }, res => {
+    res.resume();
+    resolve(res.statusCode);
+   });
+   req.on('error', reject);
+   req.end();
+  });
+  assert.equal(hostStatus, 403);
+
+  // Valid Origin: null + Bearer token + application/json works
+  const ok = await fetch(url + '/save-notes', {
+   method: 'POST',
+   headers: { Origin: 'null', 'Content-Type': 'application/json', Authorization: `Bearer ${server.bridgeToken}` },
+   body: JSON.stringify({ project_id: 'secret-id', document: { id: 'd', name: 'Doc' }, node_path: [{ id: '1:1', name: 'Frame' }], content: 'Safe note' })
+  });
+  assert.equal(ok.status, 200);
+ } finally {
+  await new Promise(resolve => server.close(resolve));
+  rmSync(output, { recursive: true, force: true });
  }
 });
