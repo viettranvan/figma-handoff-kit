@@ -9,7 +9,7 @@ test('sync requires pairing and dispatches each job once with a completion resul
  const server=createBridge({output,root:output,projectId:'test'});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const base=`http://127.0.0.1:${server.address().port}`;
- const post=async(path,body={})=>{const r=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({project_id:'test',...body})});return {status:r.status,...await r.json()};};
+ const post=async(path,body={})=>{const r=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json', Authorization: `Bearer ${server.bridgeToken}`},body:JSON.stringify({project_id:'test',...body})});return {status:r.status,...await r.json()};};
  try{
  assert.equal((await post('/sync/start')).status,400);
  const pair=await post('/sync/pair',{documentId:'copy',fileKey:'file',targetExport:true});
@@ -31,7 +31,7 @@ test('sync requires pairing and dispatches each job once with a completion resul
  assert.equal((await post('/sync/poll',auth)).job,null);
  assert.equal((await post('/sync/start')).status,400);
  await post('/sync/result',{...auth,jobId:start.id,profile:{screens:[{tokenMs:3}]},stats:{checked:2,saved:1,skipped:1}});
- const result=await fetch(base+'/sync/status').then(r=>r.json());assert.equal(result.job.state,'done');assert.equal(result.job.profile.screens[0].tokenMs,3);
+ const result=await fetch(base+'/sync/status', {headers:{Authorization:`Bearer ${server.bridgeToken}`}}).then(r=>r.json());assert.equal(result.job.state,'done');assert.equal(result.job.profile.screens[0].tokenMs,3);
  await post('/sync/unpair',auth);
  assert.equal((await post('/sync/start')).status,400);
  assert.equal((await post('/sync/poll',auth)).status,400);

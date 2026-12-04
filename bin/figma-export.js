@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, dirname, relative } from 'node:path';
 import { ensurePortAvailable } from './port.js';
-import { addProject, chooseProject, registerProject, showProjects } from './projects.js';
+import { addProject, bridgeAuthHeaders, chooseProject, registerProject, removeBridgeSession, showProjects, writeBridgeSession } from './projects.js';
 import { createBridge } from './bridge.js';
 import { configureFigma, openFigma } from './open-figma.js';
 import { help } from './help.js';
@@ -10,6 +10,9 @@ import { showPlugin } from './plugin.js';
 import { parseExportUrl } from './export-url.js';
 import { prepareExport, pairedFileAccess } from './export-session.js';
 import { setupUser } from './user-install.js';
+import { runMcp } from './mcp.js';
+import { runConnect } from './connect.js';
+import { runReaders } from './readers.js';
 
 const configName = 'figma-export.config.json';
 const args = process.argv.slice(2);
@@ -30,15 +33,21 @@ function findConfig() {
 }
 try {
   const command = args[0];
-  const commands = ['start', 'serve', 'plugin', 'sync', 'init', 'open', 'setup', 'projects', 'export'];
+  const commands = ['start', 'serve', 'plugin', 'sync', 'init', 'open', 'setup', 'projects', 'export', 'mcp', 'connect', 'readers'];
   if (command === '--version') {
     if (args.length !== 1) throw new Error('Usage: figma-handoff --version');
     console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
   } else if (command === 'help') {
-    if (args.length > 2 || (args[1] && !commands.includes(args[1]))) throw new Error('Usage: figma-handoff help [start|serve|plugin|sync|init|open|setup|projects|export]');
+    if (args.length > 2 || (args[1] && !commands.includes(args[1]))) throw new Error('Usage: figma-handoff help [start|serve|plugin|sync|init|open|setup|projects|export|mcp|connect|readers]');
     console.log(help(args[1]));
   } else if (!command || args.includes('--help') || args.includes('-h')) {
     console.log(help(command));
+  } else if (command === 'mcp') {
+    await runMcp(args.slice(1));
+  } else if (command === 'connect') {
+    await runConnect(args.slice(1));
+  } else if (command === 'readers') {
+    await runReaders(args.slice(1));
   } else if (command === 'projects') {
     await showProjects(args.slice(1));
   } else if (command === 'setup') {
@@ -68,11 +77,12 @@ try {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid bridge port.');
     const base = `http://127.0.0.1:${port}`;
     const prepared = target ? await prepareExport({project,port,url:args[1],foreground:args.includes('--foreground')}) : null;
+    const headers = (extra = {}) => (prepared?.token ? { Authorization: `Bearer ${prepared.token}`, ...extra } : bridgeAuthHeaders(port, extra));
     try {
-      const health = await fetch(base+'/health', {signal:AbortSignal.timeout(3000)}).then(r=>r.json());
+      const health = await fetch(base+'/health', {headers:headers(), signal:AbortSignal.timeout(3000)}).then(r=>r.json());
       if (health.project_id !== project.projectId) throw new Error('Bridge is serving a different project. Run figma-handoff start --select first.');
       if (platform !== 'web' && !health.capabilities?.includes('platform-export-v1')) throw new Error('Restart the bridge with a version that supports platform export.');
-      const response = await fetch(base+'/sync/start', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({project_id:project.projectId,...(platform !== 'web' ? {platform} : {}),...(target ? {target,scale,force:args.includes('--force'),allowPairedFile:pairedFileAccess(project,target,prepared.status,args.includes('--paired-file'))} : {})}),signal:AbortSignal.timeout(3000)});
+      const response = await fetch(base+'/sync/start', {method:'POST',headers:headers({'Content-Type':'application/json'}),body:JSON.stringify({project_id:project.projectId,...(platform !== 'web' ? {platform} : {}),...(target ? {target,scale,force:args.includes('--force'),allowPairedFile:pairedFileAccess(project,target,prepared.status,args.includes('--paired-file'))} : {})}),signal:AbortSignal.timeout(3000)});
       const started = await response.json();
       if (!response.ok) throw new Error(started.error || 'Start failed; update bridge and plugin.');
       if (target && !prepared.status.fileKey && args.includes('--paired-file') && prepared.status.documentId) {
@@ -84,7 +94,7 @@ try {
       const deadline = Date.now()+15*60*1000;
       while (Date.now()<deadline) {
         await new Promise(resolve=>setTimeout(resolve,1000));
-        const status = await fetch(base+'/sync/status',{signal:AbortSignal.timeout(3000)}).then(r=>r.json());
+        const status = await fetch(base+'/sync/status',{headers:headers(), signal:AbortSignal.timeout(3000)}).then(r=>r.json());
         if (status.job?.id !== started.id) throw new Error('Sync session changed');
         if(status.job.state==='error') throw new Error(status.job.error);
         if(status.job.state==='done') {
@@ -123,12 +133,14 @@ try {
       process.exitCode = 1;
     });
     server.listen(port, '127.0.0.1', async () => {
-      console.log(`\n  Figma Handoff Kit  ● Ready\n\n  Project   ${root.split(/[\\/]/).pop()}\n  Output    ./${relative(root, output)}\n  Bridge    http://localhost:${port}\n\n  Keep this terminal running on the same computer as Figma.\n  Exports are saved locally in the selected project.\n  Ctrl+C to stop\n`);
+      writeBridgeSession({ port, token: server.bridgeToken, projectId: config.projectId });
+      console.log(`\n  Figma Handoff Kit  ● Ready\n\n  Project   ${root.split(/[\\/]/).pop()}\n  Output    ./${relative(root, output)}\n  Bridge    http://localhost:${port}\n  Token     ${server.bridgeToken}\n\n  Keep this terminal running on the same computer as Figma.\n  Exports are saved locally in the selected project.\n  Ctrl+C to stop\n`);
       if (command === 'open') {
-        try { await openFigma(project,{foreground:true}); } catch (error) { console.error(`Cannot open Figma Desktop: ${error.message}`); server.close(); process.exitCode = 1; }
+        try { await openFigma(project,{foreground:true}); } catch (error) { console.error(`Cannot open Figma Desktop: ${error.message}`); removeBridgeSession(port); server.close(); process.exitCode = 1; }
       }
     });
-    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close());
+    const shutdown = () => { removeBridgeSession(port); server.close(); };
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, shutdown);
   } else {
     console.error(`Unknown command: ${command}\nRun figma-handoff --help for usage.`);
     process.exitCode = 1;

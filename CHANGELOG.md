@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.7
+
+- Add read-only MCP stdio server (`figma-handoff mcp`) with `list_projects`, `list_tree`, `get_flow_notes`, `get_frame`, `get_design_system`, and `search_specs`, plus preview screenshot caching and bounded stdin line buffering.
+- Add `figma-handoff connect` to help team members generate/select a dedicated SSH key, test read-only MCP access against a shared export server, and configure Claude Code or Codex CLI.
+- Add `figma-handoff readers` (`list`, `add`, `set-scope`, `revoke`, `lint`) for strict SSH public key validation and forced `restrict,command=...` management.
+- Harden the local HTTP bridge (`127.0.0.1:3055`) with a per-session random Bearer token, strict `Host` and Figma `Origin` checks, `application/json` enforcement, and minimal unauthenticated `/health` responses; update the Figma plugin UI to authenticate with the bridge token.
+
 ## 0.2.6
 
 - Add Android, iOS, mobile and combined web/native handoff profiles. Native-only exports skip Figma CSS lookups and write to separate profile folders.

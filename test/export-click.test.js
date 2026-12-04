@@ -6,7 +6,7 @@ test('selected ZIP starts without crypto.randomUUID in a sandboxed iframe', () =
  const html = readFileSync(new URL('../figma-exporter-plugin/ui.html', import.meta.url), 'utf8');
  const source = html.slice(html.indexOf('    async function startExport('), html.indexOf("    parent.postMessage({pluginMessage:{type:'GET_DOCUMENT'}"));
  const messages = [];
- const context = { btnExport:{disabled:false}, isExporting:false, activeRunId:null, delivery:'zip', exportDelivery:null, zipFiles:new Map(),zipURL:null,
+ const context = { btnExport:{disabled:false}, isExporting:false, activeRunId:null, delivery:'zip', exportDelivery:null,sectionReplacement:null, zipFiles:new Map(),zipURL:null,
  document:{getElementById:()=>({hidden:false,checked:false}),querySelector:()=>({value:'2'})},stats:{}, phase:'ready',
  renderProgress(){},renderSummary(){},screenCountLabel(){return "";},showExportError(){},setControlsDisabled(){},getSelectedScope:()=> 'selection',addLog(){}, projectId:null,exportProjectId:null,
  parent:{postMessage:msg=>messages.push(msg)},Date,Math };
@@ -24,7 +24,7 @@ test('switching bridges refreshes destination and requires confirmation before e
  const html = readFileSync(new URL('../figma-exporter-plugin/ui.html', import.meta.url), 'utf8');
  const source = html.slice(html.indexOf('    async function startExport('), html.indexOf("    parent.postMessage({pluginMessage:{type:'GET_DOCUMENT'}"));
  const messages = [], logs = [];
- const context = { btnExport:{disabled:false}, isExporting:false, activeRunId:null, delivery:'local', exportDelivery:null, zipFiles:new Map(),zipURL:null,
+ const context = { btnExport:{disabled:false}, isExporting:false, activeRunId:null, delivery:'local', exportDelivery:null,sectionReplacement:null, zipFiles:new Map(),zipURL:null,
  document:{getElementById:()=>({hidden:false,checked:false}),querySelector:()=>({value:'2'})},stats:{}, phase:'ready',
  renderProgress(){},renderSummary(){},screenCountLabel(){return "";},showExportError(){},setControlsDisabled(){},getSelectedScope:()=> 'selection',addLog: text => logs.push(text), words:(vi,en)=>en,
  projectId:'A',exportProjectId:null,isServerOnline:true,

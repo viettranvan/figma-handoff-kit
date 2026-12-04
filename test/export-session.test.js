@@ -17,8 +17,9 @@ test('export starts its bridge, requests launch, waits for actual pairing and cl
  try {
   const session=await prepareExport({project:{root,projectId:'test',outputDir:'exports'},port,url,foreground:true,launch:async project=>{
    launches++;assert.equal(project.figmaUrl,url);
-   assert.equal((await fetch(base+'/health').then(r=>r.json())).project_id,'test');
-   await fetch(base+'/sync/pair',{method:'POST',body:JSON.stringify({project_id:'test',documentId:'doc',fileKey:'file',targetExport:true})});
+   const sessionFile = JSON.parse((await import('node:fs')).readFileSync(join(process.env.HOME,'..') && (await import('../bin/projects.js')).bridgeStatePath(port),'utf8'));
+   assert.equal((await fetch(base+'/health',{headers:{Authorization:`Bearer ${sessionFile.token}`}}).then(r=>r.json())).project_id,'test');
+   await fetch(base+'/sync/pair',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${sessionFile.token}`},body:JSON.stringify({project_id:'test',documentId:'doc',fileKey:'file',targetExport:true})});
   }});
   assert.equal(launches,1);await session.close();await assert.rejects(fetch(base+'/health'));
  } finally {rmSync(root,{recursive:true,force:true});}
@@ -29,13 +30,15 @@ test('existing paired bridge is reused and never closed; foreign project is reje
  const server=createBridge({root,output:join(root,'exports'),projectId:'test'});await listen(server);
  const port=server.address().port,base=`http://127.0.0.1:${port}`;
  let launches=0;const launch=async()=>{launches++;};
+ const { writeBridgeSession, removeBridgeSession } = await import('../bin/projects.js');
+ writeBridgeSession({ port, token: server.bridgeToken, projectId: 'test' });
  try {
-  await fetch(base+'/sync/pair',{method:'POST',body:JSON.stringify({project_id:'test',documentId:'doc',fileKey:'file'})});
+  await fetch(base+'/sync/pair',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${server.bridgeToken}`},body:JSON.stringify({project_id:'test',documentId:'doc',fileKey:'file'})});
   const session=await prepareExport({project:{root,projectId:'test'},port,url,launch});
   await session.close();assert.equal((await fetch(base+'/health')).status,200);assert.equal(launches,0);
   await assert.rejects(prepareExport({project:{root,projectId:'other'},port,url,launch}),/another project/);
   assert.equal(launches,0);
- } finally {await close(server);rmSync(root,{recursive:true,force:true});}
+ } finally {removeBridgeSession(port);await close(server);rmSync(root,{recursive:true,force:true});}
 });
 
 test('launch without plugin handshake times out and cleans up owned bridge', async () => {

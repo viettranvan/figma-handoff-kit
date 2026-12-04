@@ -1,0 +1,891 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { readProjects } from './projects.js';
+
+const DEFAULT_MAX_IMAGE_BYTES = 3_500_000;
+const DEFAULT_PREVIEW_MAX_DIM = 1600;
+const DEFAULT_PREVIEW_QUALITY = 82;
+const DEFAULT_MAX_SPEC_CHARS = 45_000;
+const DEFAULT_DESIGN_SYSTEM_LIMIT = 100;
+const DEFAULT_TREE_LIMIT = 200;
+const DEFAULT_SEARCH_LIMIT = 25;
+
+const hash = data => createHash('sha256').update(data).digest('hex');
+
+export function safePath(base, relPath) {
+  if (typeof relPath !== 'string' || !relPath.trim()) throw new Error('Invalid export path');
+  if (isAbsolute(relPath) || relPath.startsWith('/') || relPath.startsWith('\\')) {
+    throw new Error('Invalid export path');
+  }
+  const normalized = relPath.replace(/\\/g, '/');
+  const dest = resolve(base, normalized);
+  const rel = relative(base, dest);
+  if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) {
+    throw new Error('Invalid export path');
+  }
+  let cursor = base;
+  for (const part of rel.split(sep)) {
+    cursor = resolve(cursor, part);
+    if (existsSync(cursor) && lstatSync(cursor).isSymbolicLink()) {
+      throw new Error('Symlink export paths are not allowed');
+    }
+  }
+  return dest;
+}
+
+export function normalizeNodeId(value) {
+  const raw = String(value || '').trim();
+  return /^\d+-\d+$/.test(raw) ? raw.replace('-', ':') : raw;
+}
+
+export function readPngDimensions(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 24) return null;
+  const sig = '89504e470d0a1a0a';
+  if (buffer.subarray(0, 8).toString('hex') !== sig) return null;
+  if (buffer.subarray(12, 16).toString('ascii') !== 'IHDR') return null;
+  return {
+    width: buffer.readUInt32BE(16),
+    height: buffer.readUInt32BE(20)
+  };
+}
+
+function readJsonSafe(filePath, fallback = null) {
+  if (!existsSync(filePath)) return fallback;
+  return JSON.parse(readFileSync(filePath, 'utf8'));
+}
+
+function deriveDirLabel(dirPath) {
+  const base = basename(dirPath);
+  if (['export', 'exports', 'figma'].includes(base.toLowerCase())) {
+    const parent = basename(dirname(dirPath));
+    if (parent && parent !== '/' && parent !== '.') return parent;
+  }
+  return base || 'project';
+}
+
+function parseDirSpec(spec) {
+  const eq = spec.indexOf('=');
+  if (eq > 0 && !spec.slice(0, eq).includes('/') && !spec.slice(0, eq).includes('\\')) {
+    return { name: spec.slice(0, eq).trim(), dir: spec.slice(eq + 1).trim() };
+  }
+  return { name: null, dir: spec.trim() };
+}
+
+function buildProjectEntry({ name, dir, id }) {
+  const resolved = resolve(dir);
+  if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+    throw new Error(`Export directory does not exist: ${resolved}`);
+  }
+  const realDir = realpathSync(resolved);
+  const manifestPath = join(realDir, 'export-manifest.json');
+  const manifest = readJsonSafe(manifestPath, null);
+  const resolvedName = name || deriveDirLabel(realDir);
+  return {
+    id: id || manifest?.projectId || hash(realDir).slice(0, 12),
+    name: resolvedName,
+    dir: realDir
+  };
+}
+
+function loadProjectsFromConfig(configPath) {
+  const resolvedConfig = resolve(configPath);
+  if (!existsSync(resolvedConfig)) throw new Error(`MCP config file not found: ${resolvedConfig}`);
+  const raw = JSON.parse(readFileSync(resolvedConfig, 'utf8'));
+  const baseDir = dirname(resolvedConfig);
+  const list = [];
+  if (Array.isArray(raw.projects)) {
+    for (const item of raw.projects) {
+      if (!item || typeof item.dir !== 'string') throw new Error('Invalid project entry in config: dir is required');
+      list.push(buildProjectEntry({
+        name: item.name,
+        id: item.id || item.projectId,
+        dir: resolve(baseDir, item.dir)
+      }));
+    }
+  } else if (raw.projects && typeof raw.projects === 'object') {
+    for (const [name, value] of Object.entries(raw.projects)) {
+      const dir = typeof value === 'string' ? value : value?.dir;
+      if (typeof dir !== 'string') throw new Error(`Invalid project entry "${name}" in config`);
+      list.push(buildProjectEntry({
+        name,
+        id: typeof value === 'object' ? (value.id || value.projectId) : undefined,
+        dir: resolve(baseDir, dir)
+      }));
+    }
+  } else {
+    throw new Error('MCP config must contain a "projects" array or object');
+  }
+  return list;
+}
+
+export function loadMcpProjects({ dirs = [], configPath = null, projectFilters = [], registryProjects = null } = {}) {
+  let entries = [];
+  if (configPath) entries.push(...loadProjectsFromConfig(configPath));
+  for (const spec of dirs) {
+    const parsed = parseDirSpec(spec);
+    if (!parsed.dir) throw new Error(`Invalid --dir specification: ${spec}`);
+    entries.push(buildProjectEntry({ name: parsed.name, dir: parsed.dir }));
+  }
+  if (!configPath && !dirs.length) {
+    const registered = registryProjects ?? readProjects();
+    for (const item of registered) {
+      const exportDir = resolve(item.root, item.outputDir);
+      if (existsSync(exportDir) && statSync(exportDir).isDirectory()) {
+        entries.push(buildProjectEntry({
+          name: basename(item.root),
+          id: item.projectId,
+          dir: exportDir
+        }));
+      }
+    }
+  }
+
+  // Deduplicate by real dir and disambiguate duplicate names.
+  const seenDirs = new Set();
+  const unique = [];
+  for (const entry of entries) {
+    if (seenDirs.has(entry.dir)) continue;
+    seenDirs.add(entry.dir);
+    unique.push(entry);
+  }
+  const counts = new Map();
+  for (const entry of unique) counts.set(entry.name, (counts.get(entry.name) || 0) + 1);
+  const usedNames = new Set();
+  for (const entry of unique) {
+    if (counts.get(entry.name) > 1) {
+      let candidate = `${entry.name}-${entry.id.slice(0, 6)}`;
+      while (usedNames.has(candidate)) candidate += '_';
+      entry.name = candidate;
+    }
+    usedNames.add(entry.name);
+  }
+
+  if (projectFilters.length) {
+    const filtered = [];
+    for (const filter of projectFilters) {
+      const lower = filter.toLowerCase();
+      const match = unique.find(p => p.id === filter || p.name === filter || p.name.toLowerCase() === lower);
+      if (!match) {
+        const available = unique.map(p => `${p.name} (${p.id})`).join(', ') || 'none';
+        throw new Error(`Project "${filter}" not found. Available: ${available}`);
+      }
+      if (!filtered.includes(match)) filtered.push(match);
+    }
+    entries = filtered;
+  } else {
+    entries = unique;
+  }
+
+  if (!entries.length) {
+    throw new Error('No valid Figma export directories found. Pass --dir <label=path>, --config <file>, or register a project with figma-handoff init.');
+  }
+  return entries;
+}
+
+function defaultPreviewConverter({ sourcePath, destPath, maxDim, quality, dimensions, platform = process.platform }) {
+  const needsResize = dimensions ? Math.max(dimensions.width, dimensions.height) > maxDim : true;
+  if (platform === 'darwin') {
+    try {
+      const args = [...(needsResize ? ['-Z', String(maxDim)] : []), '-s', 'format', 'jpeg', '-s', 'formatOptions', String(quality), sourcePath, '--out', destPath];
+      execFileSync('sips', args, { stdio: ['ignore', 'ignore', 'pipe'], timeout: 15000 });
+      if (existsSync(destPath)) return 'sips';
+    } catch { /* try next converter */ }
+  }
+  try {
+    const qscale = Math.max(2, Math.min(20, Math.round(31 - (quality / 100) * 29)));
+    const vf = needsResize
+      ? `scale='min(iw,${maxDim})':'min(ih,${maxDim})':force_original_aspect_ratio=decrease`
+      : 'null';
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', sourcePath, '-frames:v', '1', '-vf', vf, '-q:v', String(qscale), destPath], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      timeout: 15000
+    });
+    if (existsSync(destPath)) return 'ffmpeg';
+  } catch { /* try next converter */ }
+
+  for (const bin of ['magick', 'convert']) {
+    try {
+      const args = [sourcePath, ...(needsResize ? ['-resize', `${maxDim}x${maxDim}>`] : []), '-quality', String(quality), destPath];
+      execFileSync(bin, args, { stdio: ['ignore', 'ignore', 'pipe'], timeout: 15000 });
+      if (existsSync(destPath)) return bin;
+    } catch { /* try next converter */ }
+  }
+
+  try {
+    const py = [
+      'import sys',
+      'from PIL import Image',
+      'im = Image.open(sys.argv[1]).convert("RGB")',
+      'max_dim = int(sys.argv[3])',
+      'if max(im.size) > max_dim:',
+      '    im.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)',
+      'im.save(sys.argv[2], "JPEG", quality=int(sys.argv[4]), optimize=True)'
+    ].join('\n');
+    execFileSync('python3', ['-c', py, sourcePath, destPath, String(maxDim), String(quality)], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      timeout: 15000
+    });
+    if (existsSync(destPath)) return 'python3-pil';
+  } catch { /* no converter */ }
+
+  return null;
+}
+
+export function createMcpStore({
+  projects,
+  cacheDir = process.env.FIGMA_HANDOFF_MCP_CACHE || join(tmpdir(), 'figma-handoff-mcp-cache'),
+  maxImageBytes = DEFAULT_MAX_IMAGE_BYTES,
+  previewMaxDim = DEFAULT_PREVIEW_MAX_DIM,
+  previewQuality = DEFAULT_PREVIEW_QUALITY,
+  convertImage = defaultPreviewConverter
+}) {
+  if (!Array.isArray(projects) || !projects.length) throw new Error('At least one project is required');
+
+  function resolveProject(projectQuery) {
+    if (!projectQuery) {
+      if (projects.length === 1) return projects[0];
+      throw new Error(`Multiple projects configured (${projects.map(p => p.name).join(', ')}). Specify the "project" argument.`);
+    }
+    const q = String(projectQuery).trim();
+    const match = projects.find(p => p.id === q || p.name === q)
+      || projects.find(p => p.name.toLowerCase() === q.toLowerCase());
+    if (!match) {
+      throw new Error(`Unknown project "${projectQuery}". Available: ${projects.map(p => p.name).join(', ')}`);
+    }
+    return match;
+  }
+
+  function loadManifest(project) {
+    const file = safePath(project.dir, 'export-manifest.json');
+    const manifest = readJsonSafe(file, null);
+    if (!manifest || typeof manifest.documents !== 'object') {
+      throw new Error(`Missing or invalid export-manifest.json in ${project.name}`);
+    }
+    return manifest;
+  }
+
+  function docPlatform(docId) {
+    const idx = docId.lastIndexOf(':');
+    if (idx > 0) {
+      const suffix = docId.slice(idx + 1);
+      if (['android', 'ios', 'mobile', 'web'].includes(suffix)) return suffix;
+    }
+    return 'web';
+  }
+
+  function buildIndex(project) {
+    const manifest = loadManifest(project);
+    const documents = [];
+    const allNodes = [];
+
+    for (const [docId, doc] of Object.entries(manifest.documents || {})) {
+      const nodes = doc?.nodes || {};
+      const childrenMap = new Map();
+      for (const [nodeId, entry] of Object.entries(nodes)) {
+        const pid = entry.parentId || null;
+        if (!childrenMap.has(pid)) childrenMap.set(pid, []);
+        childrenMap.get(pid).push(nodeId);
+      }
+
+      const depthCache = new Map();
+      const computeDepth = id => {
+        if (depthCache.has(id)) return depthCache.get(id);
+        const entry = nodes[id];
+        if (!entry) {
+          depthCache.set(id, 0);
+          return 0;
+        }
+        if (!entry.parentId || !nodes[entry.parentId]) {
+          const pathDepth = typeof entry.path === 'string' ? Math.max(0, entry.path.split('/').length - 2) : 0;
+          depthCache.set(id, pathDepth);
+          return pathDepth;
+        }
+        const d = computeDepth(entry.parentId) + 1;
+        depthCache.set(id, d);
+        return d;
+      };
+
+      const docNodes = [];
+      const platform = docPlatform(docId);
+      for (const [nodeId, entry] of Object.entries(nodes)) {
+        const childIds = childrenMap.get(nodeId) || [];
+        const item = {
+          documentId: docId,
+          documentName: doc.name || doc.path,
+          platform,
+          nodeId,
+          name: entry.name || nodeId,
+          parentId: entry.parentId || null,
+          path: entry.path,
+          depth: computeDepth(nodeId),
+          childCount: childIds.length
+        };
+        docNodes.push(item);
+        allNodes.push(item);
+      }
+      documents.push({
+        documentId: docId,
+        name: doc.name || doc.path,
+        path: doc.path,
+        platform,
+        nodeCount: docNodes.length
+      });
+    }
+    return { manifest, documents, allNodes };
+  }
+
+  function inspectNodeFiles(project, relPath) {
+    try {
+      const dir = safePath(project.dir, relPath);
+      if (!existsSync(dir)) return { exists: false, hasSpec: false, hasScreenshot: false, hasFlowNotes: false };
+      return {
+        exists: true,
+        hasSpec: existsSync(safePath(project.dir, `${relPath}/spec.md`)) || existsSync(safePath(project.dir, `${relPath}/spec.json`)),
+        hasScreenshot: existsSync(safePath(project.dir, `${relPath}/screenshot.png`)),
+        hasFlowNotes: existsSync(safePath(project.dir, `${relPath}/flow_notes.md`))
+      };
+    } catch {
+      return { exists: false, hasSpec: false, hasScreenshot: false, hasFlowNotes: false };
+    }
+  }
+
+  function resolveTarget(project, pathOrId, documentFilter = null) {
+    const raw = String(pathOrId || '').trim();
+    if (!raw) throw new Error('path_or_id is required');
+    const { allNodes } = buildIndex(project);
+
+    const normalizedId = normalizeNodeId(raw);
+    let matches = allNodes.filter(n => n.nodeId === raw || n.nodeId === normalizedId);
+    if (!matches.length) {
+      const normalizedPath = raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      matches = allNodes.filter(n => n.path === normalizedPath);
+    }
+
+    if (documentFilter) {
+      const docLower = String(documentFilter).trim().toLowerCase();
+      matches = matches.filter(m =>
+        m.documentId === documentFilter
+        || m.documentId.toLowerCase() === docLower
+        || m.documentName.toLowerCase().includes(docLower)
+        || m.platform === docLower
+      );
+    }
+
+    if (matches.length === 1) {
+      const target = matches[0];
+      const absDir = safePath(project.dir, target.path);
+      if (!existsSync(absDir)) throw new Error(`Export folder does not exist on disk: ${target.path}`);
+      return { ...target, absDir };
+    }
+    if (matches.length > 1) {
+      const choices = matches.map(m => `${m.documentName} [${m.platform}] -> ${m.path}`).join('; ');
+      throw new Error(`Multiple matches for "${pathOrId}". Specify "document" or exact "path": ${choices}`);
+    }
+
+    // Fallback: direct relative path inside project export directory even if not listed in manifest.
+    const cleanRel = raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const absDir = safePath(project.dir, cleanRel);
+    if (!existsSync(absDir) || !statSync(absDir).isDirectory()) {
+      throw new Error(`Target not found in ${project.name}: ${pathOrId}`);
+    }
+    return {
+      documentId: null,
+      documentName: null,
+      platform: null,
+      nodeId: null,
+      name: basename(absDir),
+      parentId: null,
+      path: cleanRel,
+      depth: null,
+      childCount: 0,
+      absDir
+    };
+  }
+
+  function listProjects() {
+    return projects.map(project => {
+      let documents = [];
+      let totalNodes = 0;
+      try {
+        const idx = buildIndex(project);
+        documents = idx.documents;
+        totalNodes = idx.allNodes.length;
+      } catch { /* manifest optional in list_projects */ }
+      return {
+        name: project.name,
+        id: project.id,
+        documents,
+        totalNodes,
+        hasDesignSystemCatalog: existsSync(join(project.dir, 'DESIGN_SYSTEM_CATALOG.json')),
+        hasFontsSetup: existsSync(join(project.dir, 'FONTS_SETUP.md'))
+      };
+    });
+  }
+
+  function listTree({ project: projectQuery, document, query, nodeId, depth, limit = DEFAULT_TREE_LIMIT } = {}) {
+    const project = resolveProject(projectQuery);
+    const { documents, allNodes } = buildIndex(project);
+    const cap = Math.max(1, Math.min(1000, Number(limit) || DEFAULT_TREE_LIMIT));
+
+    let items = allNodes;
+    if (document) {
+      const docLower = String(document).trim().toLowerCase();
+      items = items.filter(n =>
+        n.documentId === document
+        || n.documentId.toLowerCase() === docLower
+        || n.documentName.toLowerCase().includes(docLower)
+        || n.platform === docLower
+      );
+    }
+
+    let baseDepth = 0;
+    if (nodeId) {
+      const norm = normalizeNodeId(nodeId);
+      const roots = items.filter(n => n.nodeId === nodeId || n.nodeId === norm);
+      if (!roots.length) throw new Error(`Node ID "${nodeId}" not found in ${project.name}`);
+      const rootPaths = roots.map(r => r.path);
+      baseDepth = Math.min(...roots.map(r => r.depth));
+      items = items.filter(n => rootPaths.some(rp => n.path === rp || n.path.startsWith(rp + '/')));
+    }
+
+    if (depth !== undefined && depth !== null) {
+      const maxDepth = Number(depth);
+      if (!Number.isFinite(maxDepth) || maxDepth < 0) throw new Error('depth must be a non-negative number');
+      items = items.filter(n => (n.depth - baseDepth) <= maxDepth);
+    }
+
+    if (query) {
+      const qLower = String(query).trim().toLowerCase();
+      items = items.filter(n => n.name.toLowerCase().includes(qLower) || n.path.toLowerCase().includes(qLower) || n.nodeId.toLowerCase().includes(qLower));
+    }
+
+    const totalMatched = items.length;
+    const sliced = items.slice(0, cap).map(n => ({
+      ...n,
+      ...inspectNodeFiles(project, n.path)
+    }));
+
+    return {
+      project: project.name,
+      documents,
+      totalMatched,
+      returned: sliced.length,
+      truncated: totalMatched > sliced.length,
+      nodes: sliced
+    };
+  }
+
+  function getFlowNotes({ project: projectQuery, path_or_id, document } = {}) {
+    const project = resolveProject(projectQuery);
+    const target = resolveTarget(project, path_or_id, document);
+    const notesRel = `${target.path}/flow_notes.md`;
+    const notesFile = safePath(project.dir, notesRel);
+    const content = existsSync(notesFile) ? readFileSync(notesFile, 'utf8') : null;
+
+    const ancestorNotes = [];
+    const { allNodes } = buildIndex(project);
+    const byId = new Map(allNodes.map(n => [`${n.documentId}:${n.nodeId}`, n]));
+    const byPath = new Map(allNodes.map(n => [n.path, n]));
+    const seen = new Set([target.path]);
+
+    const collectAncestor = (ancestorPath, meta = null) => {
+      if (!ancestorPath || seen.has(ancestorPath)) return;
+      seen.add(ancestorPath);
+      try {
+        const pFile = safePath(project.dir, `${ancestorPath}/flow_notes.md`);
+        if (existsSync(pFile)) {
+          const node = meta || byPath.get(ancestorPath);
+          ancestorNotes.push({
+            nodeId: node?.nodeId || null,
+            name: node?.name || basename(ancestorPath),
+            path: ancestorPath,
+            content: readFileSync(pFile, 'utf8')
+          });
+        }
+      } catch { /* ignore invalid ancestor path */ }
+    };
+
+    let cur = target;
+    while (cur?.parentId && cur.documentId) {
+      const parent = byId.get(`${cur.documentId}:${cur.parentId}`);
+      if (!parent || seen.has(parent.path)) break;
+      collectAncestor(parent.path, parent);
+      cur = parent;
+    }
+
+    // Fallback: walk ancestor folders along target.path (covers Selected-items exports where parentId is null).
+    const parts = target.path.split('/').filter(Boolean);
+    for (let len = parts.length - 1; len >= 2; len--) {
+      collectAncestor(parts.slice(0, len).join('/'));
+    }
+
+    return {
+      project: project.name,
+      nodeId: target.nodeId,
+      name: target.name,
+      path: target.path,
+      documentName: target.documentName,
+      platform: target.platform,
+      hasFlowNotes: content !== null,
+      content,
+      ancestorNotes
+    };
+  }
+
+  function loadScreenshotPayload(project, target, mode) {
+    const screenshotRel = `${target.path}/screenshot.png`;
+    const screenshotPath = safePath(project.dir, screenshotRel);
+    if (!existsSync(screenshotPath)) {
+      return { image: null, warning: 'screenshot.png not found in this frame folder.' };
+    }
+    const stat = statSync(screenshotPath);
+    const originalBytes = readFileSync(screenshotPath);
+    const dimensions = readPngDimensions(originalBytes);
+    const meta = { sizeBytes: stat.size, dimensions };
+
+    if (mode === 'original') {
+      if (stat.size <= maxImageBytes) {
+        return {
+          meta,
+          image: {
+            mimeType: 'image/png',
+            data: originalBytes.toString('base64'),
+            mode: 'original',
+            sizeBytes: stat.size
+          },
+          warning: null
+        };
+      }
+      // Fall through to preview with explicit warning instead of crashing strict MCP clients.
+      const fallback = loadScreenshotPayload(project, target, 'preview');
+      return {
+        meta,
+        image: fallback.image,
+        warning: `Original screenshot.png is ${(stat.size / (1024 * 1024)).toFixed(2)} MB (exceeds ${(maxImageBytes / (1024 * 1024)).toFixed(2)} MB MCP limit). ${fallback.image ? 'Returned compressed preview instead.' : fallback.warning}`
+      };
+    }
+
+    // Check pre-generated preview beside screenshot.png first.
+    for (const candidate of ['screenshot.preview.jpg', 'screenshot.preview.jpeg', 'screenshot.preview.webp']) {
+      const candidatePath = safePath(project.dir, `${target.path}/${candidate}`);
+      if (existsSync(candidatePath)) {
+        const bytes = readFileSync(candidatePath);
+        if (bytes.length <= maxImageBytes) {
+          return {
+            meta,
+            image: {
+              mimeType: candidate.endsWith('.webp') ? 'image/webp' : 'image/jpeg',
+              data: bytes.toString('base64'),
+              mode: 'preview',
+              sizeBytes: bytes.length,
+              source: 'prebuilt'
+            },
+            warning: null
+          };
+        }
+      }
+    }
+
+    const attempts = [
+      { maxDim: previewMaxDim, quality: previewQuality },
+      { maxDim: Math.min(previewMaxDim, 1200), quality: Math.min(previewQuality, 70) }
+    ];
+
+    mkdirSync(cacheDir, { recursive: true });
+    for (const attempt of attempts) {
+      const key = hash(`${screenshotPath}\0${stat.size}\0${stat.mtimeMs}\0${attempt.maxDim}\0${attempt.quality}`);
+      const cachedPath = join(cacheDir, `${key}.jpg`);
+      if (existsSync(cachedPath)) {
+        const cachedBytes = readFileSync(cachedPath);
+        if (cachedBytes.length <= maxImageBytes) {
+          return {
+            meta,
+            image: {
+              mimeType: 'image/jpeg',
+              data: cachedBytes.toString('base64'),
+              mode: 'preview',
+              sizeBytes: cachedBytes.length,
+              source: 'cache'
+            },
+            warning: null
+          };
+        }
+      }
+      const tmpOut = join(cacheDir, `${key}.${process.pid}.${Date.now()}.tmp.jpg`);
+      const used = convertImage({
+        sourcePath: screenshotPath,
+        destPath: tmpOut,
+        maxDim: attempt.maxDim,
+        quality: attempt.quality,
+        dimensions
+      });
+      if (used && existsSync(tmpOut)) {
+        const outBytes = readFileSync(tmpOut);
+        if (outBytes.length <= maxImageBytes) {
+          renameSync(tmpOut, cachedPath);
+          return {
+            meta,
+            image: {
+              mimeType: 'image/jpeg',
+              data: outBytes.toString('base64'),
+              mode: 'preview',
+              sizeBytes: outBytes.length,
+              source: used
+            },
+            warning: null
+          };
+        }
+        try { unlinkSync(tmpOut); } catch { /* ignore cleanup error */ }
+      } else {
+        try { if (existsSync(tmpOut)) unlinkSync(tmpOut); } catch { /* ignore cleanup error */ }
+        break;
+      }
+    }
+
+    if (stat.size <= maxImageBytes) {
+      return {
+        meta,
+        image: {
+          mimeType: 'image/png',
+          data: originalBytes.toString('base64'),
+          mode: 'original-fallback',
+          sizeBytes: stat.size
+        },
+        warning: null
+      };
+    }
+
+    return {
+      meta,
+      image: null,
+      warning: `screenshot.png is ${(stat.size / (1024 * 1024)).toFixed(2)} MB (> ${(maxImageBytes / (1024 * 1024)).toFixed(2)} MB limit) and no image resize tool (sips/ffmpeg/magick/python3-PIL) succeeded.`
+    };
+  }
+
+  function getFrame({
+    project: projectQuery,
+    path_or_id,
+    document,
+    include_screenshot = false,
+    include_json = false,
+    max_spec_chars = DEFAULT_MAX_SPEC_CHARS
+  } = {}) {
+    const project = resolveProject(projectQuery);
+    const target = resolveTarget(project, path_or_id, document);
+
+    const specMdPath = safePath(project.dir, `${target.path}/spec.md`);
+    let specMd = existsSync(specMdPath) ? readFileSync(specMdPath, 'utf8') : null;
+    const originalSpecChars = specMd ? specMd.length : 0;
+    let specTruncated = false;
+    const cap = Math.max(1000, Number(max_spec_chars) || DEFAULT_MAX_SPEC_CHARS);
+    if (specMd && specMd.length > cap) {
+      specMd = specMd.slice(0, cap);
+      specTruncated = true;
+    }
+
+    const availableFiles = [];
+    for (const file of ['spec.md', 'spec.json', 'screenshot.png', 'design_tokens.json', 'components_used.json', 'fonts_guide.json', 'assets_manifest.json', 'mobile_handoff.json', 'component_snippets.html', 'flow_notes.md']) {
+      if (existsSync(safePath(project.dir, `${target.path}/${file}`))) availableFiles.push(file);
+    }
+
+    let screenshotMeta = null;
+    const screenshotPath = safePath(project.dir, `${target.path}/screenshot.png`);
+    if (existsSync(screenshotPath)) {
+      const st = statSync(screenshotPath);
+      const header = Buffer.alloc(24);
+      const fd = openSync(screenshotPath, 'r');
+      let bytesRead = 0;
+      try {
+        bytesRead = readSync(fd, header, 0, 24, 0);
+      } finally {
+        closeSync(fd);
+      }
+      screenshotMeta = {
+        sizeBytes: st.size,
+        dimensions: readPngDimensions(header.subarray(0, bytesRead))
+      };
+    }
+
+    let jsonData = null;
+    if (include_json) {
+      jsonData = {};
+      for (const file of ['spec.json', 'design_tokens.json', 'components_used.json', 'assets_manifest.json', 'mobile_handoff.json']) {
+        const p = safePath(project.dir, `${target.path}/${file}`);
+        if (existsSync(p)) jsonData[file] = JSON.parse(readFileSync(p, 'utf8'));
+      }
+    }
+
+    let image = null;
+    let imageWarning = null;
+    const mode = include_screenshot === true ? 'preview' : include_screenshot;
+    if (mode === 'preview' || mode === 'original') {
+      const loaded = loadScreenshotPayload(project, target, mode);
+      screenshotMeta = loaded.meta || screenshotMeta;
+      image = loaded.image;
+      imageWarning = loaded.warning;
+    } else if (include_screenshot !== false && include_screenshot !== undefined && include_screenshot !== null && include_screenshot !== 'none') {
+      throw new Error('include_screenshot must be false, "preview", "original", or true');
+    }
+
+    return {
+      metadata: {
+        project: project.name,
+        nodeId: target.nodeId,
+        name: target.name,
+        path: target.path,
+        documentName: target.documentName,
+        platform: target.platform,
+        availableFiles,
+        screenshot: screenshotMeta,
+        specTruncated,
+        originalSpecChars
+      },
+      specMd,
+      jsonData,
+      image,
+      imageWarning
+    };
+  }
+
+  function getDesignSystem({ project: projectQuery, component, query, include_fonts = false, limit = DEFAULT_DESIGN_SYSTEM_LIMIT, offset = 0 } = {}) {
+    const project = resolveProject(projectQuery);
+    const catalogPath = safePath(project.dir, 'DESIGN_SYSTEM_CATALOG.json');
+    const catalog = readJsonSafe(catalogPath, null);
+    const fontsPath = safePath(project.dir, 'FONTS_SETUP.md');
+    const fontsSetup = include_fonts && existsSync(fontsPath)
+      ? readFileSync(fontsPath, 'utf8')
+      : null;
+
+    if (!catalog) {
+      if (!fontsSetup) throw new Error(`No DESIGN_SYSTEM_CATALOG.json or FONTS_SETUP.md found in ${project.name}`);
+      return { project: project.name, components: [], totalComponents: 0, fontsSetup };
+    }
+
+    const entries = Object.entries(catalog);
+    if (component) {
+      const target = String(component).trim().toLowerCase();
+      const exact = entries.filter(([name]) => name.toLowerCase() === target);
+      const matched = exact.length
+        ? exact
+        : entries.filter(([name]) => name.toLowerCase().includes(target));
+      return {
+        project: project.name,
+        totalComponents: entries.length,
+        matchedCount: matched.length,
+        components: matched.map(([name, item]) => ({ name, ...item })),
+        ...(fontsSetup ? { fontsSetup } : {})
+      };
+    }
+
+    let summary = entries.map(([name, item]) => {
+      const desc = typeof item.description === 'string' && item.description !== 'Shared Design System Component'
+        ? item.description.slice(0, 120)
+        : '';
+      return {
+        name,
+        ...(desc ? { description: desc } : {}),
+        totalUsageCount: item.totalUsageCount ?? 0,
+        screensCount: Array.isArray(item.screensUsedIn) ? item.screensUsedIn.length : 0,
+        variantsCount: Array.isArray(item.variantsEncountered) ? item.variantsEncountered.length : 0
+      };
+    });
+
+    if (query) {
+      const q = String(query).trim().toLowerCase();
+      summary = summary.filter(item =>
+        item.name.toLowerCase().includes(q)
+        || (item.description && item.description.toLowerCase().includes(q))
+      );
+    }
+
+    summary.sort((a, b) => b.totalUsageCount - a.totalUsageCount);
+    const totalMatched = summary.length;
+    const start = Math.max(0, Number(offset) || 0);
+    const cap = Math.max(1, Math.min(500, Number(limit) || DEFAULT_DESIGN_SYSTEM_LIMIT));
+    const sliced = summary.slice(start, start + cap);
+    return {
+      project: project.name,
+      totalComponents: entries.length,
+      totalMatched,
+      offset: start,
+      returned: sliced.length,
+      truncated: start + sliced.length < totalMatched,
+      components: sliced,
+      ...(fontsSetup ? { fontsSetup } : {})
+    };
+  }
+
+  function searchSpecs({ project: projectQuery, query, scope = 'all', limit = DEFAULT_SEARCH_LIMIT } = {}) {
+    const project = resolveProject(projectQuery);
+    const rawQuery = String(query || '').trim();
+    if (!rawQuery) throw new Error('query is required');
+    if (!['all', 'notes', 'specs'].includes(scope)) throw new Error('scope must be "all", "notes", or "specs"');
+    const qLower = rawQuery.toLowerCase();
+    const cap = Math.max(1, Math.min(100, Number(limit) || DEFAULT_SEARCH_LIMIT));
+
+    const { allNodes } = buildIndex(project);
+    const seenFiles = new Set();
+    const matches = [];
+    const targetFiles = scope === 'notes'
+      ? ['flow_notes.md']
+      : scope === 'specs'
+        ? ['spec.md']
+        : ['flow_notes.md', 'spec.md'];
+
+    for (const node of allNodes) {
+      if (matches.length >= cap) break;
+      for (const fileName of targetFiles) {
+        if (matches.length >= cap) break;
+        const relFile = `${node.path}/${fileName}`;
+        if (seenFiles.has(relFile)) continue;
+        seenFiles.add(relFile);
+        let absFile;
+        try {
+          absFile = safePath(project.dir, relFile);
+        } catch { continue; }
+        if (!existsSync(absFile)) continue;
+        const text = readFileSync(absFile, 'utf8');
+        if (!text.toLowerCase().includes(qLower)) continue;
+        const lines = text.split(/\r?\n/);
+        const snippets = [];
+        for (let i = 0; i < lines.length; i++) {
+          if (lines[i].toLowerCase().includes(qLower)) {
+            snippets.push({ line: i + 1, text: lines[i].trim().slice(0, 240) });
+            if (snippets.length >= 3) break;
+          }
+        }
+        matches.push({
+          nodeId: node.nodeId,
+          name: node.name,
+          documentName: node.documentName,
+          platform: node.platform,
+          path: node.path,
+          file: fileName,
+          snippets
+        });
+      }
+    }
+
+    return {
+      project: project.name,
+      query: rawQuery,
+      scope,
+      returned: matches.length,
+      truncated: matches.length >= cap,
+      matches
+    };
+  }
+
+  return {
+    projects,
+    listProjects,
+    listTree,
+    getFlowNotes,
+    getFrame,
+    getDesignSystem,
+    searchSpecs
+  };
+}
