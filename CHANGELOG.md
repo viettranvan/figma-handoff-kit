@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.11
+
+- Support multi-device SSH reader entries (`<member>/<device>`, e.g. `alice/laptop`, `alice/vps`) alongside legacy single-device names in `bin/readers.js`, with member-wide or per-device `set-scope` and `revoke`.
+- Add member-level invite tokens (`figma-handoff readers invite`, `invites`, `revoke-invite`, `setup-enroll`, `enroll-stdio`) with configurable `--max-uses` (default `5`), atomic lock-protected usage tracking, idempotent re-enrollment, and automatic sudoers validation via `visudo -cf`.
+- Add `--token` and `--device` support (plus interactive token prompt on unauthorized probes) to `figma-handoff connect` (`bin/connect.js`) so new devices and VPSs self-enroll over the existing SSH port without manual key approval.
+
 ## 0.2.10
 
 - Guard `.visible` and `.children` reads against stale or missing Figma instance sublayers (`figma-exporter-plugin/code.js`), attempting live recovery via `figma.getNodeByIdAsync` before skipping and recording missing sublayers in `spec.json` (`skippedNodeWarnings`) and `spec.md`.

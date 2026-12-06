@@ -92,18 +92,20 @@ Developers who only need to read already-exported specs and assets from a shared
    # macOS / Linux / Windows (no global install needed)
    npx --yes --package=figma-handoff-kit@latest figma-handoff connect --host <SERVER_HOST> --port <PORT>
 
-   # Or after installing globally (npm install -g figma-handoff-kit)
-   figma-handoff connect --host <SERVER_HOST> --port <PORT>
+   # Or with a multi-device invite token from your team admin (auto-enrolls new laptops/VPS)
+   npx --yes --package=figma-handoff-kit@latest figma-handoff connect --host <SERVER_HOST> --port <PORT> --token <INVITE_TOKEN>
    ```
 
    Pass `--user <name>` if your server uses an SSH username other than `figma-reader`. On first run, `connect`:
    - Creates a dedicated SSH key (`~/.ssh/figma_handoff_ed25519` on macOS/Linux, `%USERPROFILE%\.ssh\figma_handoff_ed25519` on Windows) unless you choose an existing one.
    - Prompts to save an SSH config alias (`figma-handoff-vps` by default, or pass `--write-ssh-config`). Saving the alias lets `figma-handoff browse` work later without re-typing `--host` and `--port`.
-   - Probes the server's read-only `figma-handoff mcp` endpoint (`StrictHostKeyChecking=accept-new`). If your key is not approved yet, it highlights and copies your public key (`ssh-ed25519 ...`) to the clipboard and prints the exact command to re-run later.
+   - Probes the server's read-only `figma-handoff mcp` endpoint (`StrictHostKeyChecking=accept-new`). If your key is not approved yet:
+     - With `--token` (or pasting an invite token when prompted), it enrolls this device automatically over the same SSH port and proceeds immediately.
+     - Without a token, it highlights and copies your public key (`ssh-ed25519 ...`) to the clipboard and prints the exact command to re-run after manual approval.
 
-2. **Send your public key to your team admin** so they can register it on the server with `figma-handoff readers add ...`.
+2. **Approval (only if you did not use an invite token):** send your public key to your team admin so they can register it on the server with `figma-handoff readers add ...`, then re-run the printed `figma-handoff connect ...` command.
 
-3. **Finish client configuration:** re-run the printed `figma-handoff connect ...` command. Once authorized, select the AI clients to configure (`Claude Code`, `Codex CLI`, `Cursor`, `Antigravity`, or print JSON/TOML snippets for `VS Code`, `Windsurf`, `T3 Code`, etc.), then restart the AI client.
+3. **Finish client configuration:** once authorized, select the AI clients to configure (`Claude Code`, `Codex CLI`, `Cursor`, `Antigravity`, or print JSON/TOML snippets for `VS Code`, `Windsurf`, `T3 Code`, etc.), then restart the AI client.
 
 ### 2. Available MCP tools
 
@@ -148,16 +150,23 @@ clear those adjustments.
    ```
 
 2. Ensure the dedicated read-only SSH user (e.g. `figma-reader`) has read access to each export directory and write access to the MCP preview cache directory (e.g. `/var/cache/figma-handoff-mcp/figma-reader`), with SSH configured for key-only auth and no shell/forwarding (`PermitTTY no`, `DisableForwarding yes`).
-3. Manage reader keys safely with `figma-handoff readers` (always enforces `restrict` and a forced `figma-handoff mcp` command per key):
+3. Manage reader keys and multi-device invite tokens safely with `figma-handoff readers` (always enforces `restrict` and a forced `figma-handoff mcp` command per reader key):
 
    ```sh
-   figma-handoff readers add alice --scope all --key "ssh-ed25519 AAAA..."
+   # Recommended for teammates using multiple laptops/PCs/VPSs:
+   sudo figma-handoff readers invite alice --scope all --max-uses 5
+   figma-handoff readers invites
+   sudo figma-handoff readers revoke-invite inv_1234abcd
+
+   # Manual per-key management (supports <member> or <member>/<device>):
+   figma-handoff readers add alice/laptop --scope all --key "ssh-ed25519 AAAA..."
    figma-handoff readers set-scope alice --scope web
    figma-handoff readers list
-   figma-handoff readers revoke alice
+   figma-handoff readers revoke alice/old-vps   # or `revoke alice` for all devices + invites
    figma-handoff readers lint
    ```
 
+   Running `sudo figma-handoff readers invite ...` automatically initializes the server's SSH enroll key (`/etc/figma-handoff/enroll.key`), adds a restricted `fhk-enroll:default` forced-command entry, and configures `/etc/sudoers.d/figma-handoff-enroll` (validated with `visudo -cf`) so new devices can self-enroll over the existing SSH port.
    Pass `--from <cidr-list>` to restrict source IPs, `--config /etc/figma-handoff/mcp.json`, and `--cache-dir <path>` as needed (or set defaults in `/etc/figma-handoff/readers.json`).
 
 ### 5. Troubleshooting SSH MCP connections

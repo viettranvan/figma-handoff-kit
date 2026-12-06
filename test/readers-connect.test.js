@@ -7,16 +7,25 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   addReader,
+  buildOpenSshEd25519PrivateKey,
+  createInvite,
+  deriveEd25519PublicKey,
+  enrollWithToken,
   lintReadersFile,
+  listInvites,
+  parseInviteToken,
   parseScopes,
   readConfiguredProjectNames,
+  revokeInvite,
   revokeReader,
+  sanitizeDeviceName,
   setReaderScope,
   verifyPublicKey
 } from '../bin/readers.js';
 import {
   buildMcpClientSnippets,
   displayHomePath,
+  enrollDeviceOverSsh,
   mergeClaudeJsonConfig,
   testSshMcpConnection,
   upsertCodexTomlBlock,
@@ -207,5 +216,166 @@ test('connect validates hosts, updates ssh/claude/codex configs idempotently, an
     const res = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', timeout: 3000 });
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /USAGE/);
+  }
+});
+
+test('multi-device readers, invite tokens, max-uses enforcement, and SSH enroll helpers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fhk-invites-'));
+  try {
+    const authFile = join(dir, 'figma-reader');
+    const invitesFile = join(dir, 'invites.json');
+    const enrollKeyFile = join(dir, 'enroll.key');
+    const pub1 = generateTestPubKey(dir, 'dev1');
+    const pub2 = generateTestPubKey(dir, 'dev2');
+    const pub3 = generateTestPubKey(dir, 'dev3');
+    const pubBob = generateTestPubKey(dir, 'bob');
+
+    // Sanitization of OS hostnames
+    assert.equal(sanitizeDeviceName("Ryuk's-MacBook-Pro.local"), 'ryuks-macbook-pro');
+    assert.equal(sanitizeDeviceName('___'), 'device');
+
+    // Create multi-device invite for alice with max-uses = 2
+    const inv = createInvite({
+      member: 'alice',
+      scope: 'web',
+      maxUses: 2,
+      file: authFile,
+      invitesFile,
+      enrollKeyFile,
+      useSudo: false
+    });
+    assert.match(inv.token, /^fhk1_[A-Za-z0-9_-]{43}_[A-Za-z0-9_-]{22}$/);
+
+    // Lint allows valid fhk-enroll:default entry alongside reader entries
+    const lintBefore = lintReadersFile(authFile);
+    assert.equal(lintBefore.ok, true);
+    assert.equal(lintBefore.entries.length, 0);
+    assert.equal(lintBefore.enrollEntries.length, 1);
+
+    // Token parses into valid 32-byte seed and builds valid OpenSSH private key matching server pubkey
+    const parsedToken = parseInviteToken(inv.token);
+    const privPem = buildOpenSshEd25519PrivateKey(parsedToken.seed);
+    const tmpPriv = join(dir, 'tmp_enroll_id');
+    writeFileSync(tmpPriv, privPem, { mode: 0o600 });
+    const derivedPub = execFileSync('ssh-keygen', ['-y', '-f', tmpPriv], { encoding: 'utf8' }).trim();
+    assert.equal(derivedPub.split(/\s+/).slice(0, 2).join(' '), deriveEd25519PublicKey(parsedToken.seed).publicKey);
+
+    // First device enrolls (1/2)
+    const e1 = enrollWithToken({
+      secret: parsedToken.secret,
+      publicKey: pub1,
+      device: "Alice's MacBook.local",
+      file: authFile,
+      invitesFile
+    });
+    assert.equal(e1.id, 'alice/alices-macbook');
+    assert.equal(e1.uses, 1);
+    assert.equal(e1.alreadyEnrolled, false);
+
+    // Re-enrolling same key is idempotent and does NOT consume another use
+    const e1Repeat = enrollWithToken({
+      secret: parsedToken.secret,
+      publicKey: pub1,
+      device: 'alice-macbook',
+      file: authFile,
+      invitesFile
+    });
+    assert.equal(e1Repeat.alreadyEnrolled, true);
+    assert.equal(e1Repeat.uses, 1);
+
+    // Server bootstrap key cannot be enrolled as a reader
+    assert.throws(() => enrollWithToken({
+      secret: parsedToken.secret,
+      publicKey: deriveEd25519PublicKey(parsedToken.seed).publicKey,
+      device: 'bad',
+      file: authFile,
+      invitesFile
+    }), /bootstrap key/);
+
+    // Second device with same hostname auto-suffixes to -2 and consumes 2/2 via enroll-stdio CLI
+    const stdioRes = spawnSync(process.execPath, [cli, 'readers', 'enroll-stdio', '--file', authFile, '--invites', invitesFile], {
+      input: JSON.stringify({ secret: parsedToken.secret, publicKey: pub2, device: "Alice's MacBook.local" }),
+      encoding: 'utf8'
+    });
+    assert.equal(stdioRes.status, 0, stdioRes.stderr);
+    const e2 = JSON.parse(stdioRes.stdout.trim());
+    assert.equal(e2.ok, true);
+    assert.equal(e2.id, 'alice/alices-macbook-2');
+    assert.equal(e2.uses, 2);
+
+    // Third device fails because max-uses (2/2) is reached
+    assert.throws(() => enrollWithToken({
+      secret: parsedToken.secret,
+      publicKey: pub3,
+      device: 'vps',
+      file: authFile,
+      invitesFile
+    }), /maximum uses \(2\/2\)/);
+
+    // Member-wide set-scope updates all alice devices
+    const scoped = setReaderScope({ name: 'alice', scope: 'mobile,web', file: authFile, invitesFile });
+    assert.equal(scoped.updatedCount, 2);
+
+    // Add bob/laptop manually using --device option style and test device-specific revoke vs member-wide revoke
+    addReader({ name: 'bob', device: 'laptop', scope: 'all', key: pubBob, file: authFile });
+    const afterBob = lintReadersFile(authFile);
+    assert.equal(afterBob.ok, true);
+    assert.equal(afterBob.entries.length, 3);
+
+    // Cross-member key collision is rejected
+    const invBob = createInvite({ member: 'bob', scope: 'all', maxUses: 3, file: authFile, invitesFile, enrollKeyFile, useSudo: false });
+    assert.throws(() => enrollWithToken({
+      secret: parseInviteToken(invBob.token).secret,
+      publicKey: pub1,
+      device: 'stolen',
+      file: authFile,
+      invitesFile
+    }), /another member/);
+
+    // Revoke single device of alice leaves the other active
+    revokeReader({ name: 'alice/alices-macbook-2', file: authFile, invitesFile });
+    assert.deepEqual(lintReadersFile(authFile).entries.map(e => e.id), ['alice/alices-macbook', 'bob/laptop']);
+
+    // Revoke member alice removes remaining device and revokes alice's invite
+    revokeReader({ name: 'alice', file: authFile, invitesFile });
+    assert.deepEqual(lintReadersFile(authFile).entries.map(e => e.id), ['bob/laptop']);
+    const aliceInv = listInvites({ invitesFile }).find(i => i.id === inv.id);
+    assert.ok(aliceInv.revokedAt);
+
+    // Revoke bob's invite explicitly and confirm it rejects new devices
+    revokeInvite({ target: invBob.id, invitesFile });
+    assert.throws(() => enrollWithToken({
+      secret: parseInviteToken(invBob.token).secret,
+      publicKey: pub3,
+      device: 'pc',
+      file: authFile,
+      invitesFile
+    }), /revoked/);
+
+    // Client enrollDeviceOverSsh helper writes temp key, cleans it up, and returns JSON result
+    const sshDir = join(dir, 'client-ssh');
+    let seenKeyArg = null;
+    const enrolledClient = enrollDeviceOverSsh({
+      host: 'figma.example.com',
+      port: 2222,
+      token: invBob.token,
+      publicKey: pub3,
+      device: 'Home-PC',
+      sshDir,
+      spawn: (_cmd, args) => {
+        const iIdx = args.indexOf('-i');
+        seenKeyArg = args[iIdx + 1];
+        assert.ok(readFileSync(seenKeyArg, 'utf8').includes('BEGIN OPENSSH PRIVATE KEY'));
+        return {
+          status: 0,
+          stdout: JSON.stringify({ ok: true, id: 'bob/home-pc', scopes: ['all'], alreadyEnrolled: false }) + '\n',
+          stderr: ''
+        };
+      }
+    });
+    assert.equal(enrolledClient.id, 'bob/home-pc');
+    assert.throws(() => readFileSync(seenKeyArg)); // temp key file cleaned up
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
