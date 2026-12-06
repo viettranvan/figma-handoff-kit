@@ -277,7 +277,8 @@ export function createBridge({ output, projectId, root, bridgeToken = randomByte
         }
         if (req.url === '/sync/pair') {
           if (!payload.documentId) throw new Error('Document ID required');
-          if (session && Date.now()-session.seen < 10000) {
+          const pairGraceMs = job && ['queued', 'running'].includes(job.state) ? 30000 : 10000;
+          if (session && Date.now() - session.seen < pairGraceMs) {
             throw new Error(session.documentId === payload.documentId
               ? 'A previous CLI session for this document is still active.'
               : 'Another Figma document is paired; disable it first.');

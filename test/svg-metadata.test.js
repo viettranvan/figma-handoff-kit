@@ -21,3 +21,41 @@ test('SVG descendants keep tokens and fonts without rendering duplicate child as
  assert.equal(context.fontsUsed.Inter['400'].normal,true);
  assert.doesNotThrow(()=>JSON.stringify({result,tokens:context.designTokens}));
 });
+
+test('extractDetailedNodeTree recovers live nodes via getNodeByIdAsync and records truly missing instance sublayers', async () => {
+ const run = { start: 0, end: 2, characters: 'OK', fontName: { family: 'Inter', style: 'Regular' }, fontWeight: 400, fontSize: 14, lineHeight: { unit: 'PIXELS', value: 20 }, letterSpacing: { unit: 'PIXELS', value: 0 }, fills: [] };
+ const recoveredLive = { id: 'I1:2;3:4', name: 'Recovered', type: 'TEXT', width: 20, height: 20, x: 0, y: 0, characters: 'OK', ...run, getStyledTextSegments: () => [run], getCSSAsync: async () => ({}) };
+ const staleRecoverable = {
+   id: 'I1:2;3:4',
+   name: 'Recovered',
+   get visible() { throw new Error('in get_visible: The node (instance sublayer or table cell) with id "I1:2;3:4" does not exist'); }
+ };
+ const missingForever = {
+   id: 'I12656:4012;6923:119899;4059:421358',
+   name: 'Phantom',
+   get visible() { throw new Error('in get_visible: The node (instance sublayer or table cell) with id "I12656:4012;6923:119899;4059:421358" does not exist'); }
+ };
+ const root = { id: '12656:4012', name: 'Add Module', type: 'FRAME', width: 600, height: 248, x: 0, y: 0, children: [staleRecoverable, missingForever], getCSSAsync: async () => ({}) };
+ const progress = [];
+ const figma = {
+   mixed: Symbol(),
+   getNodeByIdAsync: async id => (id === 'I1:2;3:4' ? recoveredLive : null)
+ };
+ const extractBlock = s.slice(s.indexOf('function sanitizeFilename('), s.indexOf('// Generate HTML preview'));
+ const { extractDetailedNodeTree, generateMarkdownDoc } = vm.runInNewContext(
+   extractBlock + ';({extractDetailedNodeTree,generateMarkdownDoc})',
+   { figma, TextDecoder, sendUI: msg => progress.push(msg) }
+ );
+ const context = { designTokens: { colors: {}, typography: {}, radii: {}, shadows: {} }, fontsUsed: {}, componentsUsed: {}, assets: [], assetsManifest: [] };
+ const tree = await extractDetailedNodeTree(root, context);
+ assert.equal(tree.children.length, 1);
+ assert.equal(tree.children[0].id, 'I1:2;3:4');
+ assert.equal(context.skippedNodeWarnings.length, 1);
+ assert.equal(context.skippedNodeWarnings[0].nodeId, 'I12656:4012;6923:119899;4059:421358');
+ assert.ok(progress.some(m => m.message.includes('I12656:4012;6923:119899;4059:421358')));
+
+ tree.skippedNodeWarnings = context.skippedNodeWarnings;
+ const md = generateMarkdownDoc(tree, context.componentsUsed, context.designTokens, { cssImportRule: '', cssFontFamilyStack: 'sans-serif' }, context.assetsManifest);
+ assert.match(md, /Skipped Missing Sublayers/);
+ assert.match(md, /I12656:4012;6923:119899;4059:421358/);
+});

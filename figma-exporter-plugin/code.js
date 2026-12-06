@@ -562,7 +562,9 @@ function inspectComponentInstance(node, context = null) {
     }
     // Nested instances own their properties; do not treat their text as parent props.
     if (n !== node && n.type === 'INSTANCE') return;
-    for (const child of n.children || []) findOverrides(child);
+    let children = [];
+    try { children = n.children || []; } catch {}
+    for (const child of children) findOverrides(child);
   }
   findOverrides(node);
   const codeSnippet = `Map Figma component ${JSON.stringify(componentSetName)} to your code component. Figma properties: ${JSON.stringify(componentProperties)}. Confirm code prop names/types; layer-name inferences are not an API contract.`;
@@ -802,6 +804,7 @@ function instanceCssKey(node, instances) {
 }
 
 function generateSimpleNativeCss(node) {
+  try {
   if (node.type !== "FRAME" && node.type !== "RECTANGLE") return null;
   const parent = node.parent;
   if (!parent || !["HORIZONTAL", "VERTICAL"].includes(parent.layoutMode) ||
@@ -829,79 +832,91 @@ function generateSimpleNativeCss(node) {
   const background = "#" + [paint.color.r, paint.color.g, paint.color.b]
     .map(channel => Math.round(channel * 255).toString(16).padStart(2, "0")).join("").toUpperCase();
   return { width: px(node.width), height: px(node.height), background };
+  } catch {
+    return null;
+  }
 }
 
 // Prefetch CSS only; extraction and asset rendering still commit in scene order.
 function createNativeCssReader(root, profile = null, screenshot = null, instanceMode = "verify", generatedMode = "off") {
+  const isMissing = err => /does not exist|node .*not found|in get_visible/i.test(String(err?.message || err || ''));
+  const nodeIdOf = n => { try { return n && typeof n.id === 'string' ? n.id : null; } catch { return null; } };
+  const isVisible = n => { try { return Boolean(n) && n.visible !== false; } catch (e) { if (isMissing(e)) return false; throw e; } };
+  const childrenOf = n => { try { return n && 'children' in n && Array.isArray(n.children) ? n.children : []; } catch (e) { if (isMissing(e)) return []; throw e; } };
   function* nodes(node) {
     yield node;
-    if ('children' in node) for (const child of node.children) {
-      if (child.visible !== false) yield* nodes(child);
+    for (const child of childrenOf(node)) {
+      if (isVisible(child)) yield* nodes(child);
     }
   }
   const iterator = nodes(root), pending = new Map();
   let disabled = false;
   const instances = new Map(), groups = new Map(), cached = new Map();
   const fetchCss = node => Promise.resolve().then(async () => {
-    if (!('getCSSAsync' in node)) return {};
-    const generated = !disabled && generatedMode !== "off" ? generateSimpleNativeCss(node) : null;
-    if (generated && generatedMode === "use") {
-      profile.generatedCssUses = (profile.generatedCssUses || 0) + 1;
-      return generated;
-    }
-    const key = !disabled && profile && instanceMode !== "off" && instanceCssKey(node, instances);
-    if (key && instanceMode === "reuse" && cached.has(key)) {
-      profile.instanceCssCacheHits = (profile.instanceCssCacheHits || 0) + 1;
-      return cached.get(key);
-    }
-    const start = Date.now();
-    if (profile) profile.cssApiCalls = (profile.cssApiCalls || 0) + 1;
     try {
-      const css = await node.getCSSAsync();
-      if (generated) {
-        const counter = JSON.stringify(generated) === JSON.stringify(css)
-          ? "generatedCssMatches" : "generatedCssMismatches";
-        profile[counter] = (profile[counter] || 0) + 1;
-        if (counter === "generatedCssMismatches") {
-          const samples = profile.generatedCssSamples ||= [];
-          if (samples.length < 5) samples.push({ nodeId: node.id, type: node.type, generated, native: css });
-        }
+      if (!node || !('getCSSAsync' in node)) return {};
+      const generated = !disabled && generatedMode !== "off" ? generateSimpleNativeCss(node) : null;
+      if (generated && generatedMode === "use") {
+        profile.generatedCssUses = (profile.generatedCssUses || 0) + 1;
+        return generated;
       }
-      if (key && instanceMode === "reuse") cached.set(key, css);
-      if (key && instanceMode === "verify") {
-        const signature = JSON.stringify(Object.entries(css).sort());
-        const group = groups.get(key);
-        if (!group) {
-          groups.set(key, { signature, repeats: 0, consistent: true, nodeId: node.id });
-          profile.instanceCssGroups = groups.size;
-        } else {
-          group.repeats++;
-          if (group.consistent && signature !== group.signature) {
-            group.consistent = false;
-            const previous = Object.fromEntries(JSON.parse(group.signature));
-            const differences = [...new Set([...Object.keys(previous), ...Object.keys(css)])]
-              .filter(property => previous[property] !== css[property]);
-            const conflicts = profile.instanceCssConflictSamples ||= [];
-            if (conflicts.length < 20) conflicts.push({
-              firstNodeId: group.nodeId, nodeId: node.id, type: node.type, differences
-            });
-            profile.instanceCssReusable = (profile.instanceCssReusable || 0) - (group.repeats - 1);
-            profile.instanceCssConflictingGroups = (profile.instanceCssConflictingGroups || 0) + 1;
+      const key = !disabled && profile && instanceMode !== "off" && instanceCssKey(node, instances);
+      if (key && instanceMode === "reuse" && cached.has(key)) {
+        profile.instanceCssCacheHits = (profile.instanceCssCacheHits || 0) + 1;
+        return cached.get(key);
+      }
+      const start = Date.now();
+      if (profile) profile.cssApiCalls = (profile.cssApiCalls || 0) + 1;
+      try {
+        const css = await node.getCSSAsync();
+        if (generated) {
+          const counter = JSON.stringify(generated) === JSON.stringify(css)
+            ? "generatedCssMatches" : "generatedCssMismatches";
+          profile[counter] = (profile[counter] || 0) + 1;
+          if (counter === "generatedCssMismatches") {
+            const samples = profile.generatedCssSamples ||= [];
+            if (samples.length < 5) samples.push({ nodeId: nodeIdOf(node), type: node.type, generated, native: css });
           }
-          if (group.consistent) profile.instanceCssReusable = (profile.instanceCssReusable || 0) + 1;
-          profile.instanceCssRepeated = (profile.instanceCssRepeated || 0) + 1;
         }
+        if (key && instanceMode === "reuse") cached.set(key, css);
+        if (key && instanceMode === "verify") {
+          const signature = JSON.stringify(Object.entries(css).sort());
+          const group = groups.get(key);
+          if (!group) {
+            groups.set(key, { signature, repeats: 0, consistent: true, nodeId: nodeIdOf(node) });
+            profile.instanceCssGroups = groups.size;
+          } else {
+            group.repeats++;
+            if (group.consistent && signature !== group.signature) {
+              group.consistent = false;
+              const previous = Object.fromEntries(JSON.parse(group.signature));
+              const differences = [...new Set([...Object.keys(previous), ...Object.keys(css)])]
+                .filter(property => previous[property] !== css[property]);
+              const conflicts = profile.instanceCssConflictSamples ||= [];
+              if (conflicts.length < 20) conflicts.push({
+                firstNodeId: group.nodeId, nodeId: nodeIdOf(node), type: node.type, differences
+              });
+              profile.instanceCssReusable = (profile.instanceCssReusable || 0) - (group.repeats - 1);
+              profile.instanceCssConflictingGroups = (profile.instanceCssConflictingGroups || 0) + 1;
+            }
+            if (group.consistent) profile.instanceCssReusable = (profile.instanceCssReusable || 0) + 1;
+            profile.instanceCssRepeated = (profile.instanceCssRepeated || 0) + 1;
+          }
+        }
+        return css;
       }
-      return css;
+      catch { if (profile) profile.cssApiFailures = (profile.cssApiFailures || 0) + 1; return {}; }
+      finally { if (profile) profile.cssApiElapsedMs = (profile.cssApiElapsedMs || 0) + Date.now() - start; }
+    } catch {
+      return {};
     }
-    catch { if (profile) profile.cssApiFailures = (profile.cssApiFailures || 0) + 1; return {}; }
-    finally { if (profile) profile.cssApiElapsedMs = (profile.cssApiElapsedMs || 0) + Date.now() - start; }
   });
   function fill() {
     while (pending.size < 4) {
       const next = iterator.next();
       if (next.done) break;
-      pending.set(next.value.id, fetchCss(next.value));
+      const nextId = nodeIdOf(next.value);
+      if (nextId) pending.set(nextId, fetchCss(next.value));
     }
   }
   let warming;
@@ -915,8 +930,10 @@ function createNativeCssReader(root, profile = null, screenshot = null, instance
         for (let index = 0; index < 4; index++) {
           const next = iterator.next();
           if (next.done) break;
+          const nextId = nodeIdOf(next.value);
+          if (!nextId) continue;
           const request = fetchCss(next.value);
-          pending.set(next.value.id, request);
+          pending.set(nextId, request);
           batch.push(request);
         }
         if (!batch.length) break;
@@ -928,14 +945,15 @@ function createNativeCssReader(root, profile = null, screenshot = null, instance
     if (warming) { await warming; warming = null; }
     if (disabled) return fetchCss(node);
     fill();
-    if (!pending.has(node.id)) {
+    const nodeId = nodeIdOf(node);
+    if (!nodeId || !pending.has(nodeId)) {
       // An edit can change traversal while exporting; fall back to sequential reads.
       await Promise.all(pending.values());
       pending.clear();disabled = true;
       return fetchCss(node);
     }
-    const css = await pending.get(node.id);
-    pending.delete(node.id);
+    const css = await pending.get(nodeId);
+    pending.delete(nodeId);
     fill();
     return css;
   };
@@ -1114,7 +1132,79 @@ function finishReuseDiagnostic(context) {
 }
 
 // Deep recursive DOM Tree Extractor
+function isMissingNodeError(error) {
+  const msg = String(error?.message || error || '');
+  return /does not exist|node .*not found|in get_visible/i.test(msg);
+}
+
+function safeNodeId(node) {
+  try { return node && typeof node.id === 'string' ? node.id : null; } catch { return null; }
+}
+
+function safeNodeName(node) {
+  try { return node && typeof node.name === 'string' ? node.name : null; } catch { return null; }
+}
+
+function isNodeVisible(node) {
+  try {
+    return Boolean(node) && node.visible !== false;
+  } catch (error) {
+    if (isMissingNodeError(error)) return false;
+    throw error;
+  }
+}
+
+function safeChildren(node) {
+  try {
+    return node && 'children' in node && Array.isArray(node.children) ? node.children : [];
+  } catch (error) {
+    if (isMissingNodeError(error)) return [];
+    throw error;
+  }
+}
+
+async function resolveLiveNode(node) {
+  if (!node) return { node: null, reason: 'null' };
+  try {
+    const visible = node.visible !== false;
+    return { node: visible ? node : null, reason: visible ? null : 'hidden' };
+  } catch (error) {
+    if (!isMissingNodeError(error)) throw error;
+    const id = safeNodeId(node);
+    if (id && typeof figma !== 'undefined' && typeof figma.getNodeByIdAsync === 'function') {
+      try {
+        const fresh = await figma.getNodeByIdAsync(id);
+        if (fresh) {
+          const visible = fresh.visible !== false;
+          return { node: visible ? fresh : null, reason: visible ? null : 'hidden' };
+        }
+      } catch (retryError) {
+        if (!isMissingNodeError(retryError)) throw retryError;
+      }
+    }
+    return { node: null, reason: String(error?.message || error) };
+  }
+}
+
+function recordSkippedNode(context, node, reason) {
+  const skippedId = safeNodeId(node) || 'unknown';
+  const skippedName = safeNodeName(node) || skippedId;
+  (context.skippedNodeWarnings ||= []).push({ nodeId: skippedId, name: skippedName, reason });
+  if (typeof sendUI === 'function') {
+    sendUI({ type: 'PROGRESS_UPDATE', message: `⚠️ Bỏ qua sublayer không còn tồn tại: ${skippedName} (${skippedId})` });
+  }
+}
+
 async function extractDetailedNodeTree(node, context, parentNode = null, metadataOnly = false) {
+  const resolved = await resolveLiveNode(node);
+  if (!resolved.node) {
+    if (resolved.reason && resolved.reason !== 'hidden') {
+      recordSkippedNode(context, node, resolved.reason);
+    }
+    return null;
+  }
+  node = resolved.node;
+
   let nativeCss = {};
   if (!context.mobileOnly) {
     const readCss = context.readNativeCss || (context.readNativeCss = createNativeCssReader(node, context.profile, null, "off", context.generatedCssMode));
@@ -1129,7 +1219,7 @@ async function extractDetailedNodeTree(node, context, parentNode = null, metadat
     name: node.name,
     type: node.type,
     ...(!context.mobileOnly ? { semanticTag } : {}),
-    visible: node.visible !== false,
+    visible: isNodeVisible(node),
     bounds: {
       width: Math.round(node.width * 100) / 100,
       height: Math.round(node.height * 100) / 100,
@@ -1437,9 +1527,20 @@ async function extractDetailedNodeTree(node, context, parentNode = null, metadat
   if ('children' in node) {
     const key = nodeItem.assetSvg ? 'sourceChildren' : 'children';
     nodeItem[key] = [];
-    for (const child of node.children) {
-      if (child.visible !== false) {
-        nodeItem[key].push(await extractDetailedNodeTree(child, context, node, metadataOnly || !!nodeItem.assetSvg));
+    for (const child of safeChildren(node)) {
+      const childCheck = await resolveLiveNode(child);
+      if (!childCheck.node) {
+        if (childCheck.reason && childCheck.reason !== 'hidden') {
+          recordSkippedNode(context, child, childCheck.reason);
+        }
+        continue;
+      }
+      try {
+        const childItem = await extractDetailedNodeTree(childCheck.node, context, node, metadataOnly || !!nodeItem.assetSvg);
+        if (childItem) nodeItem[key].push(childItem);
+      } catch (error) {
+        if (!isMissingNodeError(error)) throw error;
+        recordSkippedNode(context, childCheck.node, String(error?.message || error));
       }
     }
   }
@@ -1548,6 +1649,13 @@ function generateMarkdownDoc(tree, componentsUsed, designTokens, fontGuide, asse
     return out;
   }
   md += printBranch(tree, 0);
+
+  if (Array.isArray(tree.skippedNodeWarnings) && tree.skippedNodeWarnings.length > 0) {
+    md += `\n## ⚠️ Skipped Missing Sublayers\n`;
+    for (const warning of tree.skippedNodeWarnings) {
+      md += `- \`${warning.nodeId}\` (${warning.name}): ${warning.reason}\n`;
+    }
+  }
 
   return md;
 }
@@ -1712,6 +1820,10 @@ async function exportScreenNode(node, currentPath, scale) {
   // 2. Extract Deep Recursive DOM Tree with Native + Computed CSS, SVGs & Images
   step("extraction");
   const detailedTree = await measured(profile, 'extractionMs', () => extractDetailedNodeTree(node, context));
+  if (!detailedTree) throw new Error(`Screen node ${node.name} (${node.id}) no longer exists.`);
+  if (Array.isArray(context.skippedNodeWarnings) && context.skippedNodeWarnings.length > 0) {
+    detailedTree.skippedNodeWarnings = context.skippedNodeWarnings;
+  }
   if (frameLocal) {
     detailedTree.bounds.x = detailedTree.bounds.y = 0;
     if (detailedTree.css?.position === "absolute") {
@@ -1783,7 +1895,9 @@ function isScreen(node) {
 }
 
 async function processNode(node, currentPath, scale) {
-  if (node.visible === false) return;
+  const resolved = await resolveLiveNode(node);
+  if (!resolved.node) return;
+  node = resolved.node;
   if (isScreen(node)) {
     await exportScreenNode(node, currentPath, scale);
     return;
@@ -1791,7 +1905,7 @@ async function processNode(node, currentPath, scale) {
   if (node.type !== "PAGE" && node.type !== "SECTION") return;
 
   const folder = [...currentPath, node.name];
-  const children = node.children.filter(child => child.visible !== false);
+  const children = safeChildren(node).filter(isNodeVisible);
   const notes = [];
   const decorations = [];
   for (const [order, child] of children.entries()) {
@@ -1980,8 +2094,9 @@ figma.ui.onmessage = async (msg) => {
         const stack = [...figma.root.children];
         while (stack.length) {
           const item = stack.pop();
-          liveIds.push(item.id);
-          if ("children" in item) for (const child of item.children) stack.push(child);
+          const itemId = safeNodeId(item);
+          if (itemId) liveIds.push(itemId);
+          for (const child of safeChildren(item)) stack.push(child);
         }
         inventory = { documentId: exportIdentity(figma.root).document.id, liveIds };
       }

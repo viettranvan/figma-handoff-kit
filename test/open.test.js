@@ -35,3 +35,53 @@ test('background mode issues no open command, AppleScript, menu action or keystr
  await openFigma({figmaUrl:'https://www.figma.com/design/abc/Copy?node-id=1-2'},{run:async()=>{commands++;return {stdout:''};}});
  assert.equal(commands,0);
 });
+
+test('launchPluginViaCdp retries Quick Actions with Escape and bringToFront across cold-start attempts', async () => {
+ const { launchPluginViaCdp } = await import('../bin/open-figma.js');
+ const events = [];
+ let probes = 0;
+ const send = async (method, params) => { events.push({ method, params }); };
+ const frame = await launchPluginViaCdp(send, {
+   initialDelayMs: 1,
+   retryDelaysMs: [1, 1, 1, 1],
+   escapeDelayMs: 1,
+   actionDelayMs: 1,
+   detectTimeoutMs: 5,
+   pollIntervalMs: 6,
+   wait: ms => new Promise(r => setTimeout(r, ms)),
+   findPlugin: async () => (++probes >= 10 ? { contextId: 42 } : null)
+ });
+ assert.deepEqual(frame, { contextId: 42 });
+ const bringCount = events.filter(e => e.method === 'Page.bringToFront').length;
+ const escCount = events.filter(e => e.method === 'Input.dispatchKeyEvent' && e.params?.code === 'Escape' && e.params?.type === 'keyDown').length;
+ const slashCount = events.filter(e => e.method === 'Input.dispatchKeyEvent' && e.params?.code === 'Slash' && e.params?.type === 'keyDown').length;
+ assert.ok(bringCount >= 2 && escCount >= bringCount && slashCount === bringCount);
+
+ // If the plugin finishes opening during retry delay, return immediately without re-pressing Enter.
+ const delayEvents = [];
+ let delayProbes = 0;
+ const lateFrame = await launchPluginViaCdp(async (method, params) => { delayEvents.push({ method, params }); }, {
+   retryDelaysMs: [1, 1],
+   escapeDelayMs: 1,
+   actionDelayMs: 1,
+   detectTimeoutMs: 5,
+   pollIntervalMs: 6,
+   wait: ms => new Promise(r => setTimeout(r, ms)),
+   findPlugin: async () => (++delayProbes === 6 ? { contextId: 99 } : null)
+ });
+ assert.deepEqual(lateFrame, { contextId: 99 });
+ assert.equal(delayEvents.filter(e => e.params?.code === 'Enter' && e.params?.type === 'keyDown').length, 1);
+
+ await assert.rejects(
+   () => launchPluginViaCdp(send, {
+     retryDelaysMs: [1, 1, 1, 1],
+     escapeDelayMs: 1,
+     actionDelayMs: 1,
+     detectTimeoutMs: 1,
+     pollIntervalMs: 1,
+     wait: async () => {},
+     findPlugin: async () => null
+   }),
+   /Plugin "Figma Handoff Kit" did not open in Figma\./
+ );
+});

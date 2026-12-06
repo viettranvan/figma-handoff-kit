@@ -108,3 +108,18 @@ test('generated CSS uses node properties for plain spacers and falls back for bo
  await create(node, {}, null, 'off', 'use')(node);
  assert.equal(nativeCalls, 2);
 });
+
+test('CSS prefetch skips missing instance sublayers whose visible getter throws does not exist', async () => {
+ const live = { id: 'live', getCSSAsync: async () => ({ color: 'blue' }) };
+ const stale = {
+   id: 'I12656:4012;6923:119899;4059:421358',
+   get visible() {
+     throw new Error('in get_visible: The node (instance sublayer or table cell) with id "I12656:4012;6923:119899;4059:421358" does not exist');
+   },
+   getCSSAsync: async () => ({ color: 'red' })
+ };
+ const root = { id: 'root', children: [stale, live], getCSSAsync: async () => ({ display: 'flex' }) };
+ const read = create(root);
+ assert.deepEqual(await read(root), { display: 'flex' });
+ assert.deepEqual(await read(live), { color: 'blue' });
+});

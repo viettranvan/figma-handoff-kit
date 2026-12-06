@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.10
+
+- Guard `.visible` and `.children` reads against stale or missing Figma instance sublayers (`figma-exporter-plugin/code.js`), attempting live recovery via `figma.getNodeByIdAsync` before skipping and recording missing sublayers in `spec.json` (`skippedNodeWarnings`) and `spec.md`.
+- Improve Linux/CDP plugin launch reliability (`bin/open-figma.js`) by focusing `input.focus-target`, spacing out cold-start retries, and re-checking plugin presence before every Quick Actions step to prevent double-launching over an opening plugin.
+- Extend active job `/sync/pair` grace window in `bin/bridge.js` from 10s to 30s while a sync/export job is queued or running.
+
 ## 0.2.9
 
 - Add the `get_asset` MCP tool (`bin/mcp.js`, `bin/mcp-store.js`) to list `assets_manifest.json` entries and read exported SVG markup or raster image assets within strict per-frame `assets/` path boundaries.

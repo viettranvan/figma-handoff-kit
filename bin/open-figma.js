@@ -200,6 +200,68 @@ export async function configureFigmaAccount(project, supplied, { forceSelect = f
   return save({ ...project, figmaUserId: choice, figmaAccount: picked?.label || choice });
 }
 
+export async function launchPluginViaCdp(send, {
+  findPlugin = findPluginAllowSyncFrame,
+  wait = sleep,
+  initialDelayMs = 0,
+  retryDelaysMs = [2500, 4000, 6000, 8000],
+  escapeDelayMs = 300,
+  actionDelayMs = 1500,
+  detectTimeoutMs = 20000,
+  pollIntervalMs = 500
+} = {}) {
+  let pluginFrame = await findPlugin(send);
+  if (pluginFrame) return pluginFrame;
+  if (initialDelayMs > 0) {
+    await wait(initialDelayMs);
+    pluginFrame = await findPlugin(send);
+    if (pluginFrame) return pluginFrame;
+  }
+  for (let attempt = 0; attempt < retryDelaysMs.length && !pluginFrame; attempt++) {
+    await send('Page.bringToFront').catch(() => {});
+    await wait(retryDelaysMs[attempt]);
+    // Re-check after waiting so a slow earlier launch is never double-launched.
+    pluginFrame = await findPlugin(send);
+    if (pluginFrame) return pluginFrame;
+
+    await send('Runtime.evaluate', {
+      expression: 'document.querySelector("input.focus-target")?.focus()',
+      returnByValue: true
+    }).catch(() => {});
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', windowsVirtualKeyCode: 27, code: 'Escape', key: 'Escape' }).catch(() => {});
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, code: 'Escape', key: 'Escape' }).catch(() => {});
+    await wait(escapeDelayMs);
+    pluginFrame = await findPlugin(send);
+    if (pluginFrame) return pluginFrame;
+
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 2, windowsVirtualKeyCode: 191, code: 'Slash', key: '/' });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers: 2, windowsVirtualKeyCode: 191, code: 'Slash', key: '/' });
+    await wait(actionDelayMs);
+    await send('Input.insertText', { text: 'Figma Handoff Kit' });
+    await wait(actionDelayMs);
+    pluginFrame = await findPlugin(send);
+    if (pluginFrame) {
+      await send('Input.dispatchKeyEvent', { type: 'keyDown', windowsVirtualKeyCode: 27, code: 'Escape', key: 'Escape' }).catch(() => {});
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, code: 'Escape', key: 'Escape' }).catch(() => {});
+      return pluginFrame;
+    }
+
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', windowsVirtualKeyCode: 13, code: 'Enter', key: 'Enter' });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 13, code: 'Enter', key: 'Enter' });
+
+    const pluginDeadline = Date.now() + detectTimeoutMs;
+    while (Date.now() < pluginDeadline) {
+      await wait(pollIntervalMs);
+      pluginFrame = await findPlugin(send);
+      if (pluginFrame) break;
+    }
+  }
+  if (!pluginFrame) {
+    throw new Error('Plugin "Figma Handoff Kit" did not open in Figma.');
+  }
+  return pluginFrame;
+}
+
 async function openFigmaLinux(figmaUrl, { cdpPort = DEFAULT_CDP_PORT, userId = '' } = {}) {
   if (!existsSync(FIGMA_LINUX_BIN)) {
     throw new Error(`Figma Linux binary not found at ${FIGMA_LINUX_BIN}.`);
@@ -226,7 +288,7 @@ async function openFigmaLinux(figmaUrl, { cdpPort = DEFAULT_CDP_PORT, userId = '
 
   const cdp = await cdpSession(targetPage.webSocketDebuggerUrl);
   try {
-    const readyDeadline = Date.now() + 30000;
+    const readyDeadline = Date.now() + 45000;
     while (Date.now() < readyDeadline) {
       const ready = await cdp.send('Runtime.evaluate', {
         expression: 'document.readyState === "complete" && Boolean(document.querySelector("canvas"))',
@@ -235,28 +297,7 @@ async function openFigmaLinux(figmaUrl, { cdpPort = DEFAULT_CDP_PORT, userId = '
       if (ready?.result?.value) break;
       await sleep(500);
     }
-    await cdp.send('Page.bringToFront');
-    let pluginFrame = await findPluginAllowSyncFrame(cdp.send);
-    for (let attempt = 0; attempt < 2 && !pluginFrame; attempt++) {
-      await sleep(attempt === 0 ? 1500 : 2000);
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 2, windowsVirtualKeyCode: 191, code: 'Slash', key: '/' });
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers: 2, windowsVirtualKeyCode: 191, code: 'Slash', key: '/' });
-      await sleep(1000);
-      await cdp.send('Input.insertText', { text: 'Figma Handoff Kit' });
-      await sleep(1000);
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', windowsVirtualKeyCode: 13, code: 'Enter', key: 'Enter' });
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 13, code: 'Enter', key: 'Enter' });
-
-      const pluginDeadline = Date.now() + 10000;
-      while (Date.now() < pluginDeadline) {
-        await sleep(500);
-        pluginFrame = await findPluginAllowSyncFrame(cdp.send);
-        if (pluginFrame) break;
-      }
-    }
-    if (!pluginFrame) {
-      throw new Error('Plugin "Figma Handoff Kit" did not open in Figma.');
-    }
+    const pluginFrame = await launchPluginViaCdp(cdp.send, { initialDelayMs: wasRunning ? 0 : 3000 });
 
     const bridgePort = Number(process.env.FIGMA_EXPORT_PORT || 3055);
     const bridgeToken = readBridgeToken(bridgePort);
