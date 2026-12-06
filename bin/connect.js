@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { confirm, intro, isCancel, log, multiselect, outro, select, spinner, text } from '@clack/prompts';
+import { buildOpenSshEd25519PrivateKey, parseInviteToken, sanitizeDeviceName } from './readers.js';
 
 const HOST_RE = /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*|[0-9a-fA-F:]{2,39})$/;
 const USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
@@ -236,6 +237,63 @@ export function testSshMcpConnection({ host, user, port, keyPath, spawn = spawnS
   }
 }
 
+function parseJsonResponseLine(stdout) {
+  const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      return JSON.parse(lines[i]);
+    } catch { /* ignore non-JSON banner lines */ }
+  }
+  return null;
+}
+
+export function enrollDeviceOverSsh({ host, user = 'figma-reader', port = 22, token, publicKey, device = hostname(), sshDir = join(homedir(), '.ssh'), spawn = spawnSync }) {
+  const parsed = parseInviteToken(token);
+  const deviceName = sanitizeDeviceName(device);
+  const privPem = buildOpenSshEd25519PrivateKey(parsed.seed, 'fhk-enroll');
+  mkdirSync(sshDir, { recursive: true, mode: 0o700 });
+  const tempKeyPath = join(sshDir, `.fhk-enroll-${process.pid}-${Date.now()}`);
+  writeFileSync(tempKeyPath, privPem, { mode: 0o600 });
+  try {
+    const args = [
+      '-T',
+      '-o', 'BatchMode=yes',
+      '-o', 'ConnectTimeout=8',
+      '-o', 'StrictHostKeyChecking=accept-new',
+      '-o', 'IdentitiesOnly=yes',
+      '-i', tempKeyPath,
+      ...(port !== 22 ? ['-p', String(port)] : []),
+      `${user}@${host}`
+    ];
+    const res = spawn('ssh', args, {
+      input: JSON.stringify({ secret: parsed.secret, publicKey, device: deviceName }) + '\n',
+      encoding: 'utf8',
+      timeout: 15000
+    });
+    if (res.error) {
+      const msg = res.error.code === 'ENOENT' ? missingSshError('ssh') : res.error.message;
+      throw new Error(msg);
+    }
+    const payload = parseJsonResponseLine(res.stdout);
+    if (payload && payload.ok === true) {
+      return payload;
+    }
+    if (payload && payload.error) {
+      throw new Error(payload.error);
+    }
+    const stderr = (res.stderr || '').trim();
+    if (/permission denied|publickey|authentication/i.test(stderr)) {
+      throw new Error('Server rejected the enrollment key. Verify the invite token or ask your team admin to run "sudo figma-handoff readers setup-enroll" on the server.');
+    }
+    if (/sudo:/i.test(stderr)) {
+      throw new Error(`Server enrollment lacks sudo permission (${stderr}). Ask your team admin to run "sudo figma-handoff readers setup-enroll" on the server.`);
+    }
+    throw new Error(stderr || (res.stdout || '').trim() || `Enrollment failed (ssh exited with status ${res.status}).`);
+  } finally {
+    rmSync(tempKeyPath, { force: true });
+  }
+}
+
 function parseClientSelection(value) {
   const allowed = new Set(['claude', 'codex', 'cursor', 'antigravity', 'both', 'all', 'print']);
   const tokens = value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
@@ -258,6 +316,8 @@ function parseConnectArgs(args) {
     port: 22,
     alias: 'figma-handoff-vps',
     key: undefined,
+    token: undefined,
+    device: undefined,
     writeSshConfig: false,
     client: undefined,
     nonInteractive: false
@@ -273,6 +333,8 @@ function parseConnectArgs(args) {
     else if (arg === '--port') opts.port = Number(nextValue());
     else if (arg === '--alias') opts.alias = nextValue();
     else if (arg === '--key') opts.key = resolve(nextValue());
+    else if (arg === '--token') opts.token = nextValue();
+    else if (arg === '--device') opts.device = nextValue();
     else if (arg === '--write-ssh-config') opts.writeSshConfig = true;
     else if (arg === '--client') opts.client = parseClientSelection(nextValue());
     else if (arg === '--non-interactive') opts.nonInteractive = true;
@@ -283,6 +345,7 @@ function parseConnectArgs(args) {
 
 export async function runConnect(args) {
   const opts = parseConnectArgs(args);
+  if (opts.token) parseInviteToken(opts.token);
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && !opts.nonInteractive);
   const home = homedir();
   const sshDir = join(home, '.ssh');
@@ -367,14 +430,85 @@ export async function runConnect(args) {
     else console.log(msg);
   }
 
+function formatProjectSummary(projects) {
+  return (projects || []).map(p => {
+    const docCount = Array.isArray(p.documents) ? p.documents.length : (p.documentCount ?? 0);
+    const nodeInfo = typeof p.totalNodes === 'number' ? `, ${p.totalNodes} nodes` : '';
+    return `${p.name} (${docCount} docs${nodeInfo})`;
+  }).join(', ') || 'none';
+}
+
   const spin = interactive ? spinner() : null;
+  const stopSpin = msg => {
+    if (spin && !spinStopped) {
+      spin.stop(msg);
+      spinStopped = true;
+    }
+  };
+  let spinStopped = false;
   if (spin) spin.start(`Testing connection to ${target.host}:${target.port}…`);
   else console.log(`Testing connection to ${target.user}@${target.host}:${target.port}…`);
 
-  const probe = testSshMcpConnection({ ...target, keyPath: keyInfo.keyPath });
+  let probe = testSshMcpConnection({ ...target, keyPath: keyInfo.keyPath });
+  let enrolledInThisRun = false;
+
+  if (!probe.ok && probe.reason === 'unauthorized') {
+    let enrollToken = opts.token;
+    if (!enrollToken && interactive) {
+      stopSpin('Access not approved on server yet');
+      const entered = answer(await text({
+        message: 'Paste invite token to auto-enroll this device (or press Enter to show your public key)',
+        placeholder: 'fhk1_...',
+        defaultValue: '',
+        validate: value => {
+          if (!value || !value.trim()) return;
+          try { parseInviteToken(value); } catch (e) { return e.message; }
+        }
+      }));
+      if (entered && entered.trim()) enrollToken = entered.trim();
+    }
+
+    if (enrollToken) {
+      const deviceName = sanitizeDeviceName(opts.device || hostname());
+      stopSpin('Device key not registered yet; enrolling with invite token…');
+      const enrollSpin = interactive ? spinner() : null;
+      if (enrollSpin) enrollSpin.start(`Enrolling device "${deviceName}" via ${target.host}:${target.port}…`);
+      else console.log(`Enrolling device "${deviceName}" via ${target.host}:${target.port}…`);
+      let enrolled;
+      try {
+        enrolled = enrollDeviceOverSsh({
+          ...target,
+          token: enrollToken,
+          publicKey: keyInfo.publicKey,
+          device: deviceName,
+          sshDir
+        });
+      } catch (error) {
+        if (enrollSpin) enrollSpin.stop('Enrollment failed');
+        throw error;
+      }
+      const enrollMsg = enrolled.alreadyEnrolled
+        ? `Device already registered as "${enrolled.id}"`
+        : `Enrolled "${enrolled.id}" (scope: ${enrolled.scopes.join(',')})`;
+      if (enrollSpin) enrollSpin.stop(enrollMsg);
+      else console.log(enrollMsg);
+
+      const verifySpin = interactive ? spinner() : null;
+      if (verifySpin) verifySpin.start(`Verifying MCP connection for ${enrolled.id}…`);
+      probe = testSshMcpConnection({ ...target, keyPath: keyInfo.keyPath });
+      if (!probe.ok) {
+        if (verifySpin) verifySpin.stop('Verification failed');
+        throw new Error(`Enrolled "${enrolled.id}" but could not verify MCP connection: ${probe.error}`);
+      }
+      enrolledInThisRun = true;
+      const projectNames = formatProjectSummary(probe.projects);
+      if (verifySpin) verifySpin.stop(`Connected! Projects: ${projectNames}`);
+      else console.log(`Connected! Accessible projects: ${projectNames}\n`);
+    }
+  }
 
   if (!probe.ok) {
-    if (spin) spin.stop('Access not approved on server yet');
+    stopSpin(probe.reason === 'unauthorized' ? 'Access not approved on server yet' : 'Connection failed');
     if (probe.reason === 'unauthorized') {
       const copied = copyToClipboard(keyInfo.publicKey);
       const rerunParts = [
@@ -403,13 +537,11 @@ export async function runConnect(args) {
     throw new Error(`Could not connect to ${target.user}@${target.host}:${target.port}: ${probe.error}`);
   }
 
-  const projectNames = (probe.projects || []).map(p => {
-    const docCount = Array.isArray(p.documents) ? p.documents.length : (p.documentCount ?? 0);
-    const nodeInfo = typeof p.totalNodes === 'number' ? `, ${p.totalNodes} nodes` : '';
-    return `${p.name} (${docCount} docs${nodeInfo})`;
-  }).join(', ') || 'none';
-  if (spin) spin.stop(`Connected! Projects: ${projectNames}`);
-  else console.log(`Connected! Accessible projects: ${projectNames}\n`);
+  if (!enrolledInThisRun) {
+    const projectNames = formatProjectSummary(probe.projects);
+    if (spin) stopSpin(`Connected! Projects: ${projectNames}`);
+    else console.log(`Connected! Accessible projects: ${projectNames}\n`);
+  }
 
   const snippets = buildMcpClientSnippets({ ...target, keyPath: keyInfo.keyPath, useAlias });
   const cursorPath = join(home, '.cursor', 'mcp.json');

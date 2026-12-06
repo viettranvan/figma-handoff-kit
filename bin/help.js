@@ -185,6 +185,10 @@ OPTIONS
   --alias <name>             SSH config alias to create/update (default: figma-handoff-vps).
   --key <path>               SSH private key path (default: ~/.ssh/figma_handoff_ed25519
                              or %USERPROFILE%\\.ssh\\figma_handoff_ed25519 on Windows).
+  --token <invite-token>     Multi-device invite token from your team admin (auto-enrolls
+                             this device over SSH without manual key approval).
+  --device <name>            Optional device label when enrolling with --token
+                             (default: sanitized machine hostname).
   --write-ssh-config         Add or update Host alias block in SSH config.
   --client <mode>            claude, codex, cursor, antigravity, both, all, or print.
   --non-interactive          Skip prompts (requires --host).
@@ -193,36 +197,47 @@ OPTIONS
 EXAMPLES
   figma-handoff connect
   figma-handoff connect --host figma.example.com --port 2222
+  figma-handoff connect --host figma.example.com --port 2222 --token fhk1_...
   npx --yes --package=figma-handoff-kit@latest figma-handoff connect --host figma.example.com --port 2222
 `;
   const readers = `USAGE
-  figma-handoff readers [<list|add|set-scope|revoke|lint> [options]]
+  figma-handoff readers [<list|add|invite|invites|revoke-invite|set-scope|revoke|lint|setup-enroll> [options]]
 
-Manage read-only SSH public keys for team members on an export server.
+Manage read-only SSH public keys and multi-device invite tokens for team members.
 Run with no arguments in a terminal for an interactive wizard, or pass flags directly.
-Always enforces "restrict" and a forced "figma-handoff mcp" command per key.
+Always enforces "restrict" and a forced "figma-handoff mcp" command per reader key.
 
 SUBCOMMANDS
   list                       List configured reader keys and scopes.
-  add [name]                 Add a reader interactively or with --scope/--key.
-  set-scope [name]           Update project scope for an existing reader.
-  revoke [name]              Remove a reader key.
+  invite [member]            Create a multi-device invite token (default --max-uses 5).
+  invites                    List invite tokens, usage counts, and enrolled devices.
+  revoke-invite [id|member]  Revoke an active invite token.
+  add [name]                 Add a reader key (supports <member> or <member>/<device>).
+  set-scope [name]           Update project scope for a member (all devices) or one device.
+  revoke [name]              Remove access for a member (all devices + invites) or one device.
   lint                       Verify strict key syntax, forced commands, and file permissions.
+  setup-enroll               Initialize SSH token enrollment key and sudoers rule.
 
 OPTIONS
   --file <path>              Authorized keys file (default: /etc/ssh/authorized_keys.d/figma-reader).
+  --invites <path>           Invite store file (default: /etc/figma-handoff/invites.json).
+  --enroll-key <path>        Server enroll seed file (default: /etc/figma-handoff/enroll.key).
   --mcp-bin <path>           Path to figma-handoff binary on server.
   --config <path>            Path to server mcp.json config (also populates interactive scopes).
   --cache-dir <path>         Path to preview cache directory on server.
+  --device <name>            Device label when adding a key manually via add.
+  --max-uses <N|unlimited>   Max devices an invite token can enroll (default: 5).
   --from <cidr-list>         Optional SSH source IP/CIDR restriction.
   --replace                  Allow replacing an existing reader key on add.
   -h, --help                 Show this help without modifying files.
 
 EXAMPLES
   figma-handoff readers
-  figma-handoff readers add
-  figma-handoff readers add alice --scope all --key "ssh-ed25519 AAAA..."
+  figma-handoff readers invite alice --scope all --max-uses 5
+  figma-handoff readers invites
+  figma-handoff readers add alice/laptop --scope all --key "ssh-ed25519 AAAA..."
   figma-handoff readers set-scope alice --scope web
+  figma-handoff readers revoke alice/old-vps
   figma-handoff readers lint
 `;
   const browse = `USAGE
