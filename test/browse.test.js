@@ -72,7 +72,7 @@ function seedFixture(dir) {
   }));
   writeFileSync(join(sectionDir, 'flow_notes.md'), '# Auth Notes\n\nRequire SSO.');
   writeFileSync(join(screenDir, 'spec.md'), '# Login\n\nUse `<script>alert(1)</script>` safely.');
-  writeFileSync(join(screenDir, 'spec.json'), JSON.stringify({ id: '1:2', width: 1440 }));
+  writeFileSync(join(screenDir, 'spec.json'), JSON.stringify({ id: '1:2', width: 1440, height: 960 }));
   writeFileSync(join(screenDir, 'screenshot.png'), makeSolidPng(32, 24));
   writeFileSync(join(exportDir, 'DESIGN_SYSTEM_CATALOG.json'), JSON.stringify({
     Btn: {
@@ -154,6 +154,13 @@ test('browse server exposes authenticated read-only endpoints and blocks unautho
 
     const tree = await fetch(base + '/api/tree?project=web', { headers }).then(r => r.json());
     assert.equal(tree.totalMatched, 2);
+
+    const batch = await fetch(base + '/api/canvas/bounds?project=web', { headers }).then(r => r.json());
+    assert.equal(batch.supported, true);
+    assert.equal(batch.items.length, 1);
+    assert.equal(batch.items[0].bounds.width, 1440);
+    const empty = await fetch(base + '/api/canvas/bounds?project=web&scope=missing', { headers }).then(r => r.json());
+    assert.deepEqual(empty.items, []);
 
     const boundsRes = await fetch(base + '/api/frame/bounds?project=web&path_or_id=1:2', { headers });
     assert.equal(boundsRes.status, 200);

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.9
+
+- Add the `get_asset` MCP tool (`bin/mcp.js`, `bin/mcp-store.js`) to list `assets_manifest.json` entries and read exported SVG markup or raster image assets within strict per-frame `assets/` path boundaries.
+- Add `list_canvas_bounds` MCP support and Canvas section boundaries, standalone canvas layers, light/dark canvas background toggle, and markdown table layout improvements in `figma-handoff browse`.
+- Persist the local bridge Bearer token across restarts, support Linux/CDP Figma launch and saved account switching (`--url`, `--account`) in `init`, `start`, and `open`, and reconcile deleted/moved screens and section replacements cleanly.
+- Ignore whole-frame canvas translation during incremental change checks, persist excluded page selections (including Trash/Archived/separator pages by default), and restrict plugin `manifest.json` network access to `http://localhost:3055`.
+- Expand `README.md` with step-by-step teammate SSH MCP onboarding, all 8 MCP tools (`get_asset` included), server admin setup, and connection troubleshooting.
+
 ## 0.2.8
 
 - Add a read-only browser explorer for local exports and SSH MCP, with screens, specs, flow notes and design systems.

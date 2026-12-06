@@ -21,6 +21,25 @@ test('global init stores paths outside repo, preserves identity and rejects trav
  } finally { rmSync(dir, { recursive: true }); }
 });
 
+test('init accepts optional Figma configuration and preserves it on re-registration', () => {
+ const dir = mkdtempSync(join(tmpdir(), 'figma-init-options-'));
+ try {
+  const registry = join(dir, 'state', 'projects.json');
+  const run = (...args) => spawnSync(process.execPath, [cli, 'init', ...args], {
+   cwd: dir, env: { ...process.env, FIGMA_EXPORT_REGISTRY: registry }, encoding: 'utf8'
+  });
+  assert.equal(run('--url', 'https://example.com/design/example').status, 1);
+  assert.equal(existsSync(registry), false);
+  const url = 'https://www.figma.com/design/Example/Test';
+  assert.equal(run('--url', url, '--account', '123456789').status, 0);
+  const first = JSON.parse(readFileSync(registry)).projects[0];
+  assert.equal(first.figmaUrl, url);
+  assert.equal(first.figmaUserId, '123456789');
+  assert.equal(run().status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(registry)).projects[0], first);
+ } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('help is detailed and subcommand help has no filesystem or server side effects', () => {
  const dir = mkdtempSync(join(tmpdir(), 'figma-help-'));
  try {

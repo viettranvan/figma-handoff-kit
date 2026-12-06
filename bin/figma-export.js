@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve, dirname, relative } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { resolve, dirname, relative, join } from 'node:path';
 import { ensurePortAvailable } from './port.js';
-import { addProject, bridgeAuthHeaders, chooseProject, registerProject, removeBridgeSession, showProjects, writeBridgeSession } from './projects.js';
+import { addProject, bridgeAuthHeaders, chooseProject, registerProject, persistentBridgeToken, registryFile, removeBridgeSession, showProjects, writeBridgeSession } from './projects.js';
 import { createBridge } from './bridge.js';
-import { configureFigma, openFigma } from './open-figma.js';
+import { closeFigma, configureFigma, configureFigmaAccount, openFigma, withFigmaUser } from './open-figma.js';
 import { help } from './help.js';
 import { showPlugin } from './plugin.js';
 import { parseExportUrl } from './export-url.js';
@@ -22,6 +23,17 @@ function option(name) {
   if (index < 0) return undefined;
   if (!args[index + 1] || args[index + 1].startsWith('--')) throw new Error(`${name} requires a value`);
   return args[index + 1];
+}
+let addedProject = false;
+async function configureNewProject(project) {
+  const url = args[0] === 'export' ? undefined : option('--url');
+  const account = option('--account');
+  project = await configureFigma(project, url, { optional: true, persist: false });
+  if (account || args.includes('--select-account') || !project.figmaUserId) {
+    project = await configureFigmaAccount(project, account, { forceSelect: true, persist: false });
+  }
+  addedProject = true;
+  return project;
 }
 function findConfig() {
   let dir = process.cwd();
@@ -62,10 +74,10 @@ try {
     const legacy = resolve(root, configName);
     if (existsSync(legacy)) {
       const config = JSON.parse(readFileSync(legacy, 'utf8'));
-      registerProject({ root, projectId: config.projectId, outputDir: config.outputDir });
+      await addProject(root, config.outputDir, { projectId: config.projectId, configure: configureNewProject });
       console.log('Existing configuration registered globally; legacy file was left unchanged.');
     } else {
-      const project = await addProject(root, option('--output-dir') ?? (process.stdin.isTTY ? undefined : 'figma/exports'));
+      const project = await addProject(root, option('--output-dir') ?? (process.stdin.isTTY && process.stdout.isTTY ? undefined : 'figma/exports'), { configure: configureNewProject });
       console.log(`Project registered globally.\nExports: ${resolve(root, project.outputDir)}\nRun figma-handoff start to launch the bridge.`);
     }
   } else if (command === 'sync' || command === 'export') {
@@ -75,12 +87,24 @@ try {
     if (!['web', 'android', 'ios', 'mobile', 'all'].includes(platform)) throw new Error('Platform must be web, android, ios, mobile or all.');
     const scale = Number(option('--scale') || 2);
     if (![1, 2, 3].includes(scale)) throw new Error('Scale must be 1, 2 or 3.');
-    const project = await chooseProject(args.includes('--select'));
+    let project = await chooseProject(args.includes('--select'), configureNewProject);
+    const suppliedUrl = option('--url');
+    if (command === 'sync' && !addedProject && (suppliedUrl || (!project.figmaUrl && process.stdin.isTTY && process.stdout.isTTY))) {
+      project = await configureFigma(project, suppliedUrl);
+    }
+    if (command === 'sync' && !addedProject) {
+      project = await configureFigmaAccount(project, option('--account'), { forceSelect: args.includes('--select-account') });
+    }
     const port = Number(process.env.FIGMA_EXPORT_PORT || 3055);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid bridge port.');
+    const timeoutMinutes = Number(process.env.FIGMA_EXPORT_TIMEOUT_MINUTES ?? 15);
+    if (!Number.isSafeInteger(timeoutMinutes) || timeoutMinutes < 1 || timeoutMinutes > 1440) throw new Error('FIGMA_EXPORT_TIMEOUT_MINUTES must be an integer from 1 to 1440.');
     const base = `http://127.0.0.1:${port}`;
-    const prepared = target ? await prepareExport({project,port,url:args[1],foreground:args.includes('--foreground')}) : null;
+    const autoUrl = target ? args[1] : (!args.includes('--no-auto') && project.figmaUrl ? withFigmaUser(project.figmaUrl, project.figmaUserId) : null);
+    const autoForeground = command === 'sync' ? !args.includes('--background') : args.includes('--foreground');
+    const prepared = autoUrl ? await prepareExport({ project, port, url: autoUrl, foreground: autoForeground }) : null;
     const headers = (extra = {}) => (prepared?.token ? { Authorization: `Bearer ${prepared.token}`, ...extra } : bridgeAuthHeaders(port, extra));
+    let syncSucceeded = false;
     try {
       const health = await fetch(base+'/health', {headers:headers(), signal:AbortSignal.timeout(3000)}).then(r=>r.json());
       if (health.project_id !== project.projectId) throw new Error('Bridge is serving a different project. Run figma-handoff start --select first.');
@@ -94,7 +118,7 @@ try {
       }
       console.log(`${target ? 'Section export' : 'Sync'} requested. Keep Figma and the plugin open.`);
       const exportStartedAt = Date.now();
-      const deadline = Date.now()+15*60*1000;
+      const deadline = Date.now()+timeoutMinutes*60*1000;
       while (Date.now()<deadline) {
         await new Promise(resolve=>setTimeout(resolve,1000));
         const status = await fetch(base+'/sync/status',{headers:headers(), signal:AbortSignal.timeout(3000)}).then(r=>r.json());
@@ -105,12 +129,19 @@ try {
             if (!status.job.profile) throw new Error('Export completed but plugin supplied no phase timings; reopen the updated plugin.');
             writeFileSync(resolve(profilePath), JSON.stringify(status.job.profile,null,2)+'\n');
           }
-          const stats=status.job.stats || {}; console.log(`Export complete · ${stats.checked || 0} checked · ${stats.saved || 0} saved · ${stats.skipped || 0} skipped · ${((Date.now()-exportStartedAt)/1000).toFixed(1)}s`); break; }
+          const stats=status.job.stats || {}; console.log(`Export complete · ${stats.checked || 0} checked · ${stats.saved || 0} saved · ${stats.skipped || 0} skipped · ${((Date.now()-exportStartedAt)/1000).toFixed(1)}s`);
+          syncSucceeded = true;
+          break;
+        }
         // A busy/background Figma can delay heartbeats while its export is still running.
         if(!status.connected && status.job.state !== 'running') throw new Error('Plugin disconnected; reopen it before retrying.');
         if(Date.now()+1000>=deadline) throw new Error('Sync timed out; inspect the plugin before retrying.');
       }
     } finally { await prepared?.close(); }
+    if (syncSucceeded && command === 'sync' && prepared && !args.includes('--keep-open') && process.platform === 'linux') {
+      await closeFigma();
+      console.log('Closed Figma and bridge session cleanly.');
+    }
   } else if (command === 'start' || command === 'serve' || command === 'open') {
     const configPath = findConfig();
     let project;
@@ -118,11 +149,12 @@ try {
       const config = JSON.parse(readFileSync(configPath, 'utf8'));
       project = registerProject({ root: dirname(configPath), projectId: config.projectId, outputDir: config.outputDir }, { automatic: true });
     } else {
-      project = await chooseProject(args.includes('--select'));
+      project = await chooseProject(args.includes('--select'), configureNewProject);
     }
     if (command === 'open') {
-      if (process.platform !== 'darwin') throw new Error('open currently supports macOS + Figma Desktop only.');
-      project = await configureFigma(project, option('--url'));
+      if (!['darwin', 'linux'].includes(process.platform)) throw new Error('open currently supports macOS and Linux only.');
+      if (!addedProject || !project.figmaUrl) project = await configureFigma(project, option('--url'));
+      if (!addedProject) project = await configureFigmaAccount(project, option('--account'), { forceSelect: args.includes('--select-account') });
     }
     const root = project.root;
     const config = project;
@@ -130,7 +162,7 @@ try {
     const port = Number(process.env.FIGMA_EXPORT_PORT || 3055);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid bridge port.');
     await ensurePortAvailable(port);
-    const server = createBridge({ output, projectId: config.projectId, root });
+    const server = createBridge({ output, projectId: config.projectId, root, bridgeToken: persistentBridgeToken(port) });
     server.on('error', error => {
       console.error(error.code === 'EADDRINUSE' ? `Port ${port} became busy. Run figma-handoff start again.` : error.message);
       process.exitCode = 1;
@@ -148,4 +180,24 @@ try {
     console.error(`Unknown command: ${command}\nRun figma-handoff --help for usage.`);
     process.exitCode = 1;
   }
-} catch (err) { console.error(args[0] === 'sync' && /fetch failed/.test(err.message) ? 'Cannot reach the bridge. Run figma-handoff start for this project, then enable CLI sync in the plugin.' : err.message); process.exitCode = 1; }
+} catch (err) {
+  const msg = args[0] === 'sync' && /fetch failed/.test(err.message)
+    ? 'Cannot reach the bridge. Run figma-handoff start for this project, then enable CLI sync in the plugin.'
+    : err.message;
+  console.error(msg);
+  if (args[0] === 'sync' || args[0] === 'export') {
+    const errorLog = join(dirname(registryFile), 'last-sync-error.log');
+    try {
+      mkdirSync(dirname(errorLog), { recursive: true });
+      writeFileSync(errorLog, `[${new Date().toISOString()}] ${args[0]} failed: ${msg}\n`, { flag: 'a' });
+    } catch {}
+    if (process.platform === 'linux') {
+      try { execFile('notify-send', ['Figma Handoff Sync Failed', msg], { env: { ...process.env, DISPLAY: process.env.DISPLAY || ':1' } }, () => {}); } catch {}
+    }
+    const hook = process.env.FIGMA_SYNC_ERROR_HOOK;
+    if (hook) {
+      try { await fetch(hook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command: args[0], error: msg, timestamp: new Date().toISOString() }), signal: AbortSignal.timeout(3000) }); } catch {}
+    }
+  }
+  process.exitCode = 1;
+}

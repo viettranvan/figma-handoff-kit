@@ -333,6 +333,15 @@
     .export-feedback #progress { min-height:0; padding:2px 0; }
     .toast { top:12px; bottom:auto; }
     #export-summary { margin:0 0 4px; font-weight:600; }
+    .pages-filter { margin:2px 0 6px 24px; padding:8px 10px; background:var(--color-bg-secondary); border:1px solid var(--color-border-secondary); border-radius:var(--radius-sm); }
+    .pages-filter-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; font-size:11px; color:var(--color-text-secondary); }
+    .pages-filter-actions { display:inline-flex; gap:8px; }
+    .pages-filter-actions button { border:0; padding:0; background:transparent; color:var(--color-text-brand-secondary); font:inherit; cursor:pointer; }
+    .pages-filter-actions button:disabled { opacity:.45; cursor:default; }
+    .pages-list { display:flex; flex-direction:column; gap:4px; max-height:140px; overflow-y:auto; }
+    .page-check { display:flex; align-items:center; gap:7px; font-size:12px; line-height:1.4; color:var(--color-text-primary); cursor:pointer; }
+    .page-check input { flex-shrink:0; accent-color:var(--color-bg-brand-solid); }
+    .page-check span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     #export-destination { margin:0 0 8px; font-size:12px; color:var(--color-text-secondary); overflow-wrap:anywhere; }
     .delivery-header { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; flex-wrap:wrap; }
     .scope-label, .platform-options .control-label, .delivery-options legend { font-size:14px; font-weight:600; text-transform:none; letter-spacing:normal; color:var(--color-text-primary); }
@@ -402,6 +411,16 @@
         <div class="radio-desc" id="all-pages-desc"><span data-i18n="s11">Xuất toàn bộ project (tự động bỏ qua Trash)</span></div>
       </div>
     </label>
+    <div id="all-pages-filter" class="pages-filter" hidden>
+      <div class="pages-filter-bar">
+        <span id="pages-filter-label"></span>
+        <div class="pages-filter-actions">
+          <button id="pages-select-all" type="button"></button>
+          <button id="pages-reset-default" type="button"></button>
+        </div>
+      </div>
+      <div id="pages-list" class="pages-list"></div>
+    </div>
   </div>
 
   <div class="control-group platform-options">
@@ -596,8 +615,25 @@
         : words("Tự động bỏ qua màn hình đã export nếu không thay đổi.", "Previously exported screens are automatically skipped if unchanged.");
     }
     let runOptions = null, currentScreen = "", currentStep = "", startedAt = 0;
+    function selectablePages() {
+      return (currentStatus?.pagesList || []).filter(p => !p.separator);
+    }
+    function saveExcludedPages(nextIds) {
+      if (!currentStatus) return;
+      currentStatus.excludedPageIds = [...nextIds];
+      parent.postMessage({ pluginMessage: { type: "SET_EXCLUDED_PAGES", excludedPageIds: currentStatus.excludedPageIds } }, "*");
+      renderStatus();
+      updateButtonState();
+    }
     function screenCountLabel(scope) {
       if (!currentStatus) return "";
+      if (scope === "all_pages") {
+        const pages = selectablePages();
+        if (!pages.length) return "";
+        const excluded = new Set(currentStatus.excludedPageIds || []);
+        const included = pages.filter(p => !excluded.has(p.id)).length;
+        return words(`${included}/${pages.length} trang`, `${included}/${pages.length} pages`);
+      }
       const count = scope === "selection" ? currentStatus.selectionScreens
         : scope === "current_page" ? currentStatus.pageScreens : null;
       return count == null ? "" : `${scope === "current_page" ? "~" : ""}${count} ${words("màn", count === 1 ? "screen" : "screens")}`;
@@ -794,10 +830,6 @@
           const health = await res.json();
           if (health.protocol_version !== 1) throw new Error("VERSION_MISMATCH");
           if (health.auth_required && !health.authenticated) {
-            if (bridgeToken) {
-              bridgeToken = "";
-              parent.postMessage({ pluginMessage: { type: "SET_BRIDGE_TOKEN", token: "" } }, "*");
-            }
             document.getElementById("bridge-auth").hidden = false;
             document.getElementById("connection-actions").hidden = true;
             document.getElementById("retry-action").hidden = false;
@@ -859,11 +891,58 @@
         selScopeDesc.innerText = currentStatus.selectionScreens > 0 ? currentStatus.selectionName
           : words("Chọn section hoặc màn hình đủ kích thước để xuất.", "Select an exportable section or screen.");
 
-        allPagesDesc.innerText = words(`Kiểm tra ${currentStatus.totalPages} trang; bỏ qua Trash. Phạm vi lớn nhất.`, `Check ${currentStatus.totalPages} pages; skip Trash. Largest scope.`);
+        const pages = selectablePages();
+        const excluded = new Set(currentStatus.excludedPageIds || []);
+        const skippedNames = pages.filter(p => excluded.has(p.id)).map(p => p.name);
+        const includedCount = pages.length - skippedNames.length;
+        allPagesDesc.innerText = skippedNames.length
+          ? words(`Xuất ${includedCount}/${pages.length} trang · Bỏ qua: ${skippedNames.join(", ")}`, `Export ${includedCount} of ${pages.length} pages · Skipping: ${skippedNames.join(", ")}`)
+          : words(`Xuất tất cả ${pages.length} trang trong file.`, `Export all ${pages.length} pages in this file.`);
+        renderPagesFilter();
+    }
+
+    function renderPagesFilter() {
+      const box = document.getElementById("all-pages-filter");
+      const list = document.getElementById("pages-list");
+      const show = getSelectedScope() === "all_pages" && selectablePages().length > 0;
+      box.hidden = !show;
+      if (!show) return;
+      const pages = selectablePages();
+      const excluded = new Set(currentStatus.excludedPageIds || []);
+      const includedCount = pages.filter(p => !excluded.has(p.id)).length;
+      document.getElementById("pages-filter-label").textContent = words(
+        `Chọn trang export (${includedCount}/${pages.length})`,
+        `Pages to export (${includedCount}/${pages.length})`
+      );
+      document.getElementById("pages-select-all").textContent = words("Chọn hết", "Select all");
+      document.getElementById("pages-reset-default").textContent = words("Mặc định", "Default");
+      list.replaceChildren();
+      for (const page of pages) {
+        const label = document.createElement("label");
+        label.className = "page-check";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = !excluded.has(page.id);
+        cb.disabled = isExporting;
+        cb.onchange = () => {
+          const next = new Set(currentStatus.excludedPageIds || []);
+          if (cb.checked) next.delete(page.id);
+          else next.add(page.id);
+          saveExcludedPages(next);
+        };
+        const span = document.createElement("span");
+        span.textContent = page.name;
+        span.title = page.name;
+        label.append(cb, span);
+        list.appendChild(label);
+      }
+      document.getElementById("pages-select-all").disabled = isExporting;
+      document.getElementById("pages-reset-default").disabled = isExporting;
     }
 
     function updateButtonState() {
       renderSummary();
+      renderPagesFilter();
       const scope = getSelectedScope();
       if (isExporting) { btnExport.disabled = true; return; }
       if (delivery === "local" && !isServerOnline) {
@@ -873,6 +952,14 @@
       if (scope === "selection" && (!currentStatus || !currentStatus.selectionScreens)) {
         btnExport.disabled = true;
         return;
+      }
+      if (scope === "all_pages" && currentStatus) {
+        const pages = selectablePages();
+        const excluded = new Set(currentStatus.excludedPageIds || []);
+        if (!pages.some(p => !excluded.has(p.id))) {
+          btnExport.disabled = true;
+          return;
+        }
       }
       btnExport.disabled = false;
     }
@@ -888,8 +975,10 @@
     }, 1000);
 
     function setControlsDisabled(disabled) {
-      document.querySelectorAll("input[name=delivery], input[name='export-scope'], input[name=scale], #export-platform, #force-export").forEach(el => { el.disabled = disabled; });
+      document.querySelectorAll("input[name=delivery], input[name='export-scope'], input[name=scale], #export-platform, #force-export, #pages-list input, #pages-select-all, #pages-reset-default").forEach(el => { el.disabled = disabled; });
     }
+    document.getElementById("pages-select-all").onclick = () => saveExcludedPages([]);
+    document.getElementById("pages-reset-default").onclick = () => saveExcludedPages(currentStatus?.defaultExcludedPageIds || []);
     let toastTimer;
     function toast(message) {
       const el = document.getElementById("action-feedback");
@@ -963,6 +1052,7 @@
         signal: AbortSignal.timeout(10000)
       });
       if (route === "/section/conflicts" && response.status === 404) return {candidates:[]};
+      if (route === "/document/reconcile" && response.status === 404) return {unsupported:true};
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
       return result;
@@ -1056,7 +1146,7 @@
           const snapshot = JSON.stringify(canonical(JSON.parse(msg.snapshot)));
           const response = await fetch(`${BRIDGE_URL}/check`, {
             method: "POST", headers: bridgeHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify({ project_id: exportProjectId, document: msg.document, node_path: msg.node_path, snapshot })
+            body: JSON.stringify({ project_id: exportProjectId, document: msg.document, node_path: msg.node_path, snapshot, canvas: msg.canvas })
           });
           if (!response.ok) {
             const failure = await response.json().catch(() => ({}));
@@ -1065,8 +1155,10 @@
           }
           const result = await response.json();
           if (!result.hash) throw new Error(words("Cần cập nhật bridge để tính hash. Khởi động lại CLI bản mới.", "Update the bridge to support hashing, then restart the CLI."));
-          stats.checked++;
-          if (result.unchanged && !exportForce) stats.skipped++;
+          if (!msg.canvas) {
+            stats.checked++;
+            if (result.unchanged && !exportForce) stats.skipped++;
+          }
           renderProgress();
           parent.postMessage({ pluginMessage: { type: "CHECK_RESULT", hash: result.hash, unchanged: result.unchanged } }, "*");
         } catch (error) {
@@ -1091,19 +1183,23 @@
 
       else if (msg.type === "UPLOAD_NOTES") {
         if(exportDelivery === "zip") {
-          try { addZipFiles(msg,[{name:"flow_notes.md",content:msg.content}]); parent.postMessage({pluginMessage:{type:"SCREEN_UPLOAD_ACK",success:true}},"*"); }
+          try { addZipFiles(msg,msg.files); parent.postMessage({pluginMessage:{type:"SCREEN_UPLOAD_ACK",success:true}},"*"); }
           catch(error) { addLog(error.message,"error"); parent.postMessage({pluginMessage:{type:"SCREEN_UPLOAD_ACK",success:false}},"*"); }
           return;
         }
         let success = false;
         try {
-          success = await uploadPayloadWithRetry("/save-notes", {
-            folder_path: msg.folder_path,
-            document: msg.document,
-            node_path: msg.node_path,
-            filename: "flow_notes.md",
-            content: msg.content
-          });
+          for (const file of msg.files) {
+            success = await uploadPayloadWithRetry("/save-notes", {
+              folder_path: msg.folder_path,
+              document: msg.document,
+              node_path: msg.node_path,
+              filename: file.name,
+              content: file.content,
+              content_hash: file.content_hash
+            });
+            if (!success) break;
+          }
           if (success) addLog(`📝 Đã lưu notes: ${msg.folder_path.join(" / ")}`, "success");
         } catch (e) {
           addLog(`❌ Lỗi lưu notes: ${e.message}`, "error");
@@ -1159,7 +1255,24 @@
 
       else if (msg.type === "EXPORT_FINISHED") {
         startedAt = 0;
-        const noScreens = stats.checked === 0 && stats.saved === 0;
+        if (msg.inventory) {
+          try {
+            const result = await sectionRequest("/document/reconcile", msg.inventory);
+            if (result.unsupported) addLog(words("Cập nhật bridge để dọn bản export đã xóa.", "Update the bridge to remove deleted exports."), "info");
+            else if (result.removed) addLog(words("Đã dọn các mục Figma đã xóa: ", "Removed deleted Figma nodes: ") + result.removed, "success");
+          } catch (error) {
+            finishSync(error.message, msg.profile);
+            addLog(error.message, "error");
+            showExportError(error.message);
+            isExporting = false;
+            phase = "error";
+            setControlsDisabled(false);
+            renderProgress();
+            updateButtonState();
+            return;
+          }
+        }
+        const noScreens = !msg.inventory && stats.checked === 0 && stats.saved === 0;
         if (noScreens) {
           const message = words("Không có màn hình hợp lệ để xuất.", "No exportable screens found.");
           finishSync(message, msg.profile);
@@ -1262,7 +1375,7 @@
       renderSummary();
       exportProjectId = projectId;
       exportForce = cliJob?.target ? !!cliJob.force : fromSync ? false : document.getElementById("force-export").checked;
-      parent.postMessage({ pluginMessage: { type: "START_EXPORT", runId: activeRunId, scope: scope, scale: scale, target:cliJob?.target, allowPairedFile:cliJob?.allowPairedFile, force: exportForce, platform, confirmSectionConflict: !fromSync && exportDelivery === "local", generatedCssMode: cliJob ? (cliJob.cssDuringScreenshot ? "use" : "verify") : "off" } }, "*");
+      parent.postMessage({ pluginMessage: { type: "START_EXPORT", runId: activeRunId, scope: scope, scale: scale, target:cliJob?.target, allowPairedFile:cliJob?.allowPairedFile, force: exportForce, zip: exportDelivery === "zip", platform, excludedPageIds: scope === "all_pages" ? (currentStatus?.excludedPageIds || undefined) : undefined, confirmSectionConflict: !fromSync && exportDelivery === "local", generatedCssMode: cliJob ? (cliJob.cssDuringScreenshot ? "use" : "verify") : "off" } }, "*");
     };
     btnExport.onclick = event => { if(event.isTrusted) startExport(); };
     parent.postMessage({pluginMessage:{type:'GET_DOCUMENT'}},'*');

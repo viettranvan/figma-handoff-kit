@@ -1,7 +1,7 @@
 export function help(command) {
   const intro = 'Figma Handoff Kit — export Figma designs to a local project folder.\nRequires Node.js 20 or newer. No Python or cloud server required.\n';
   const init = `USAGE
-  figma-handoff init [--output-dir <relative-path>]
+  figma-handoff init [--output-dir <relative-path>] [--url <Figma URL>] [--account <email-or-id>]
 
 Register the current directory as a project in the global registry.
 
@@ -9,6 +9,8 @@ OPTIONS
   --output-dir <path>  Output folder inside the project (e.g. docs/figma).
                        Prompts when omitted in a terminal; Enter uses
                        figma/exports. Non-interactive default: figma/exports.
+  --url <URL>          Optional Figma file URL.
+  --account <account>  Optional saved account label/email or numeric Figma user ID.
   -h, --help           Show this help without creating files.
 
 EXAMPLES
@@ -162,7 +164,7 @@ OPTIONS
   -h, --help                 Show this help without starting the server.
 
 TOOLS
-  list_projects, list_tree, get_flow_notes, get_frame, get_design_system, search_specs
+  list_projects, list_tree, list_canvas_bounds, get_flow_notes, get_frame, get_asset, get_design_system, search_specs
 
 EXAMPLES
   figma-handoff mcp
@@ -241,6 +243,7 @@ OPTIONS
   --config <file.json>       Browse local projects listed in an mcp.json file.
   --project <name|id>        Filter local projects (repeatable).
   --http-port <port>         Local viewer port (default: random free port).
+  --dev                      Read the UI from disk on each browser reload.
   --no-open                  Print the local URL without opening the browser.
   -h, --help                 Show this help without starting the viewer.
 

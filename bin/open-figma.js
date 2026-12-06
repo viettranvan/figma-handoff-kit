@@ -1,8 +1,313 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { text, isCancel } from '@clack/prompts';
-import { registerProject } from './projects.js';
+import { select, text, isCancel } from '@clack/prompts';
+import { readBridgeToken, registerProject, registryFile } from './projects.js';
 const execute = promisify(execFile);
+const FIGMA_LINUX_BIN = process.env.FIGMA_LINUX_BIN || '/opt/figma-linux-next/figma-linux-next';
+const DEFAULT_CDP_PORT = Number(process.env.FIGMA_CDP_PORT || 9222);
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+function detectLinuxGuiEnv() {
+  const env = { ...process.env };
+  if (!env.DISPLAY) env.DISPLAY = ':1';
+  if (!env.XAUTHORITY) {
+    const xauth = join(homedir(), '.Xauthority');
+    if (existsSync(xauth)) env.XAUTHORITY = xauth;
+  }
+  if (!env.DBUS_SESSION_BUS_ADDRESS || env.DBUS_SESSION_BUS_ADDRESS.includes('/run/user/')) {
+    try {
+      const uid = typeof process.getuid === 'function' ? process.getuid() : '';
+      if (uid !== '') env.DBUS_SESSION_BUS_ADDRESS ||= `unix:path=/run/user/${uid}/bus`;
+    } catch {}
+  }
+  return env;
+}
+
+async function listCdpTargets(port = DEFAULT_CDP_PORT) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1500) });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function cdpSession(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('CDP WebSocket connection failed.')); });
+  let id = 1;
+  const send = (method, params = {}) => new Promise((res, rej) => {
+    const reqId = id++;
+    const onMsg = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id === reqId) {
+        ws.removeEventListener('message', onMsg);
+        msg.error ? rej(new Error(msg.error.message)) : res(msg.result);
+      }
+    };
+    ws.addEventListener('message', onMsg);
+    ws.send(JSON.stringify({ id: reqId, method, params }));
+  });
+  return { send, close: () => { try { ws.close(); } catch {} } };
+}
+
+function flattenFrames(node, out = []) {
+  if (node?.frame) out.push(node.frame);
+  for (const child of node?.childFrames || []) flattenFrames(child, out);
+  return out;
+}
+
+async function findPluginAllowSyncFrame(send) {
+  const tree = await send('Page.getFrameTree');
+  const frames = flattenFrames(tree.frameTree);
+  const hasPluginIframe = frames.some(f => f.name === 'Shim Plugin Iframe' || (f.url && f.url.includes('plugin-sandbox')));
+  if (!hasPluginIframe) return null;
+  for (const f of frames) {
+    if (!f.url || !f.url.startsWith('data:')) continue;
+    const ctx = await send('Page.createIsolatedWorld', { frameId: f.id, worldName: 'handoff-sync' }).catch(() => null);
+    if (!ctx) continue;
+    const probe = await send('Runtime.evaluate', {
+      contextId: ctx.executionContextId,
+      expression: '(() => { const el = document.getElementById("allow-sync"); return el ? { checked: el.checked, disabled: el.disabled, cliState: document.getElementById("cli-state")?.textContent || "" } : null; })()',
+      returnByValue: true
+    }).catch(() => null);
+    if (probe?.result?.value) return { contextId: ctx.executionContextId, ...probe.result.value };
+  }
+  return null;
+}
+
+function figmaLinuxSettingsPath() {
+  return join(homedir(), '.config', 'figma-linux-next', 'settings.json');
+}
+
+function accountsFilePath() {
+  return join(dirname(process.env.FIGMA_EXPORT_REGISTRY || registryFile), 'accounts.json');
+}
+
+function readAccounts() {
+  const map = new Map();
+  const file = accountsFilePath();
+  if (existsSync(file)) {
+    try {
+      const list = JSON.parse(readFileSync(file, 'utf8'));
+      for (const item of Array.isArray(list) ? list : []) {
+        if (item?.userId) map.set(String(item.userId), { userId: String(item.userId), label: String(item.label || item.userId) });
+      }
+    } catch {}
+  }
+  const settingsFile = figmaLinuxSettingsPath();
+  if (existsSync(settingsFile)) {
+    try {
+      const settings = JSON.parse(readFileSync(settingsFile, 'utf8'));
+      if (settings?.userId && !map.has(String(settings.userId))) {
+        map.set(String(settings.userId), { userId: String(settings.userId), label: `Active Figma user (${settings.userId})` });
+      }
+    } catch {}
+  }
+  return [...map.values()];
+}
+
+function saveAccount(userId, label) {
+  const id = String(userId).trim();
+  if (!id) return;
+  const list = readAccounts().filter(a => a.userId !== id);
+  list.push({ userId: id, label: String(label || id).trim() });
+  const file = accountsFilePath();
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(list, null, 2) + '\n');
+}
+
+export function withFigmaUser(input, userId) {
+  if (!userId) return input;
+  const url = new URL(input);
+  url.searchParams.set('fuid', String(userId));
+  return url.toString();
+}
+
+function setFigmaLinuxUserId(userId) {
+  if (!userId) return;
+  const file = figmaLinuxSettingsPath();
+  if (!existsSync(file)) return;
+  try {
+    const id = String(userId);
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    let changed = String(data.userId || '') !== id;
+    data.userId = id;
+    for (const win of Object.values(data.app?.windowsState || {})) {
+      if (win && String(win.userId || '') !== id) {
+        win.userId = id;
+        changed = true;
+      }
+      for (const tab of win?.tabs || []) {
+        if (tab?.url && tab.url.includes('fuid=')) {
+          tab.url = withFigmaUser(tab.url, id);
+          changed = true;
+        }
+      }
+    }
+    if (changed) writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+  } catch {}
+}
+
+export async function configureFigmaAccount(project, supplied, { forceSelect = false, persist = true } = {}) {
+  const save = value => persist ? registerProject(value) : value;
+  const accounts = readAccounts();
+  if (supplied) {
+    const query = String(supplied).trim().toLowerCase();
+    const matched = accounts.find(a => a.userId === supplied.trim() || a.label.toLowerCase().includes(query));
+    if (matched) {
+      return save({ ...project, figmaUserId: matched.userId, figmaAccount: matched.label });
+    }
+    if (/^\d+$/.test(supplied.trim())) {
+      saveAccount(supplied.trim(), supplied.trim());
+      return save({ ...project, figmaUserId: supplied.trim(), figmaAccount: supplied.trim() });
+    }
+    throw new Error(`Unknown Figma account "${supplied}". Pass a numeric userId or configure it interactively.`);
+  }
+  if (!forceSelect && project.figmaUserId) return project;
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return project;
+  if (!forceSelect && accounts.length <= 1 && !project.figmaUserId) return project;
+
+  const choice = await select({
+    message: 'Choose Figma account for this project',
+    options: [
+      ...accounts.map(a => ({ value: a.userId, label: a.label, hint: `userId: ${a.userId}` })),
+      { value: '__other__', label: 'Enter another Figma userId' },
+      { value: '__default__', label: 'Use currently active Figma account' }
+    ]
+  });
+  if (isCancel(choice)) throw new Error('Cancelled.');
+  if (choice === '__default__') {
+    const { figmaUserId: _, figmaAccount: __, ...rest } = project;
+    return save(rest);
+  }
+  if (choice === '__other__') {
+    const id = await text({ message: 'Figma userId (fuid)', validate: v => /^\d+$/.test(String(v || '').trim()) ? undefined : 'Enter a numeric Figma userId.' });
+    if (isCancel(id)) throw new Error('Cancelled.');
+    const label = await text({ message: 'Account label / email', placeholder: id.trim() });
+    if (isCancel(label)) throw new Error('Cancelled.');
+    const cleanId = id.trim();
+    const cleanLabel = (label || cleanId).trim();
+    saveAccount(cleanId, cleanLabel);
+    return save({ ...project, figmaUserId: cleanId, figmaAccount: cleanLabel });
+  }
+  const picked = accounts.find(a => a.userId === choice);
+  return save({ ...project, figmaUserId: choice, figmaAccount: picked?.label || choice });
+}
+
+async function openFigmaLinux(figmaUrl, { cdpPort = DEFAULT_CDP_PORT, userId = '' } = {}) {
+  if (!existsSync(FIGMA_LINUX_BIN)) {
+    throw new Error(`Figma Linux binary not found at ${FIGMA_LINUX_BIN}.`);
+  }
+  const launchUrl = withFigmaUser(figmaUrl, userId);
+  const fileKey = new URL(launchUrl).pathname.split('/')[2];
+  const env = detectLinuxGuiEnv();
+  const wasRunning = Boolean(await listCdpTargets(cdpPort));
+  if (!wasRunning && userId) setFigmaLinuxUserId(userId);
+  const child = spawn(FIGMA_LINUX_BIN, [launchUrl], { env, detached: true, stdio: 'ignore' });
+  child.unref();
+
+  const deadline = Date.now() + 45000;
+  let targetPage = null;
+  while (Date.now() < deadline) {
+    const targets = await listCdpTargets(cdpPort);
+    targetPage = targets?.find(t => t.type === 'page' && t.url && t.url.includes(fileKey));
+    if (targetPage?.webSocketDebuggerUrl) break;
+    await sleep(500);
+  }
+  if (!targetPage?.webSocketDebuggerUrl) {
+    throw new Error(`Timed out waiting for Figma tab (${fileKey}) on CDP port ${cdpPort}. Ensure cdpEnabled is true in ~/.config/figma-linux-next/settings.json.`);
+  }
+
+  const cdp = await cdpSession(targetPage.webSocketDebuggerUrl);
+  try {
+    const readyDeadline = Date.now() + 30000;
+    while (Date.now() < readyDeadline) {
+      const ready = await cdp.send('Runtime.evaluate', {
+        expression: 'document.readyState === "complete" && Boolean(document.querySelector("canvas"))',
+        returnByValue: true
+      }).catch(() => null);
+      if (ready?.result?.value) break;
+      await sleep(500);
+    }
+    await cdp.send('Page.bringToFront');
+    let pluginFrame = await findPluginAllowSyncFrame(cdp.send);
+    for (let attempt = 0; attempt < 2 && !pluginFrame; attempt++) {
+      await sleep(attempt === 0 ? 1500 : 2000);
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 2, windowsVirtualKeyCode: 191, code: 'Slash', key: '/' });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers: 2, windowsVirtualKeyCode: 191, code: 'Slash', key: '/' });
+      await sleep(1000);
+      await cdp.send('Input.insertText', { text: 'Figma Handoff Kit' });
+      await sleep(1000);
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', windowsVirtualKeyCode: 13, code: 'Enter', key: 'Enter' });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 13, code: 'Enter', key: 'Enter' });
+
+      const pluginDeadline = Date.now() + 10000;
+      while (Date.now() < pluginDeadline) {
+        await sleep(500);
+        pluginFrame = await findPluginAllowSyncFrame(cdp.send);
+        if (pluginFrame) break;
+      }
+    }
+    if (!pluginFrame) {
+      throw new Error('Plugin "Figma Handoff Kit" did not open in Figma.');
+    }
+
+    const bridgePort = Number(process.env.FIGMA_EXPORT_PORT || 3055);
+    const bridgeToken = readBridgeToken(bridgePort);
+    const waitEnableDeadline = Date.now() + 12000;
+    while (Date.now() < waitEnableDeadline) {
+      const res = await cdp.send('Runtime.evaluate', {
+        contextId: pluginFrame.contextId,
+        expression: `(() => {
+          const authBox = document.getElementById("bridge-auth");
+          const tokenInput = document.getElementById("bridge-token");
+          const connectBtn = document.getElementById("connect-bridge");
+          const tok = ${JSON.stringify(bridgeToken || '')};
+          if (authBox && !authBox.hidden && tok && tokenInput && connectBtn && tokenInput.value !== tok) {
+            tokenInput.value = tok;
+            tokenInput.dispatchEvent(new Event("input", { bubbles: true }));
+            connectBtn.click();
+            return { connecting: true };
+          }
+          const el = document.getElementById("allow-sync");
+          if (!el) return { missing: true };
+          if (el.disabled) return { disabled: true };
+          if (!el.checked) el.click();
+          return { checked: el.checked, cliState: document.getElementById("cli-state")?.textContent || "" };
+        })()`,
+        returnByValue: true
+      });
+      const v = res?.result?.value;
+      if (v?.checked) break;
+      await sleep(400);
+    }
+  } finally {
+    cdp.close();
+  }
+  return { launchedApp: !wasRunning };
+}
+
+export async function closeFigma({ run = execute } = {}) {
+  if (process.platform !== 'linux') return;
+  try {
+    const { stdout } = await run('ps', ['-eo', 'pid,args']);
+    const line = stdout.split('\n').find(l => l.includes(FIGMA_LINUX_BIN) && !l.includes('--type='));
+    if (!line) return;
+    const pid = Number(line.trim().split(/\s+/)[0]);
+    if (!Number.isInteger(pid) || pid <= 0) return;
+    process.kill(pid, 'SIGTERM');
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      try { process.kill(pid, 0); await sleep(200); } catch { break; }
+    }
+  } catch {}
+}
 export function figmaLink(input) {
   const url = new URL(input);
   if (url.protocol !== 'https:' || !['figma.com','www.figma.com'].includes(url.hostname) || !/^\/(design|file)\/[a-zA-Z0-9]+(?:\/|$)/.test(url.pathname)) throw new Error('Enter a Figma design/file HTTPS URL, optionally including node-id.');
@@ -12,23 +317,36 @@ export function desktopLink(input) {
   const url = new URL(figmaLink(input));
   return `figma://file/${url.pathname.split('/')[2]}${url.search}`;
 }
-export async function configureFigma(project, supplied) {
+export async function configureFigma(project, supplied, { optional = false, persist = true } = {}) {
   let value = supplied || project.figmaUrl;
   if (!value) {
-    if (!process.stdin.isTTY) throw new Error('Use open --url <Figma URL> to configure this project.');
-    value = await text({ message: 'Figma file or section URL', validate: input => { try { figmaLink(input); } catch { return 'Enter a valid Figma design/file URL.'; } } });
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      if (optional) return project;
+      throw new Error('Use open --url <Figma URL> to configure this project.');
+    }
+    value = await text({
+      message: optional ? 'Figma file URL (optional, Enter to skip)' : 'Figma file or section URL',
+      validate: input => {
+        if (optional && !input?.trim()) return;
+        try { figmaLink(input); } catch { return 'Enter a valid Figma design/file URL.'; }
+      }
+    });
     if (isCancel(value)) throw new Error('Cancelled.');
+    if (optional && !value?.trim()) return project;
   }
-  const figmaUrl = figmaLink(value);
-  return registerProject({ ...project, figmaUrl });
+  const configured = { ...project, figmaUrl: figmaLink(value.trim()) };
+  return persist ? registerProject(configured) : configured;
 }
 export async function openFigma(project, { run = execute, foreground = false } = {}) {
   if (!foreground) {
     console.log('Background mode does not open Figma. Use an already-connected plugin, or explicitly pass --foreground.');
     return;
   }
+  if (process.platform === 'linux') {
+    return await openFigmaLinux(project.figmaUrl, { userId: project.figmaUserId || '' });
+  }
   if (process.platform !== 'darwin') {
-    console.log('Automatic plugin launch currently supports macOS. Open the target file and run Figma Handoff Kit; waiting for handshake.');
+    console.log('Automatic plugin launch currently supports macOS and Linux. Open the target file and run Figma Handoff Kit; waiting for handshake.');
     return;
   }
   // Pass URL as an argument, never interpolate it into AppleScript or a shell.

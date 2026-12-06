@@ -31,11 +31,19 @@ test('Node bridge preserves identity, checks hashes, writes binary/notes/catalog
   payload.document.name = 'Renamed'; payload.node_path[0].name = 'Changed';
   assert.equal((await post('/check')).unchanged, true);
   assert.equal((await post('/save')).saved_to, saved.saved_to);
-  payload.content_hash = 'after'; assert.equal((await post('/check')).unchanged, false);
+  payload.content_hash = 'after'; assert.equal((await post('/check')).reason, 'snapshot_changed');
   payload.content_hash = 'before'; unlinkSync(join(saved.saved_to, 'assets/icon.png'));
-  assert.equal((await post('/check')).unchanged, false);
+  assert.equal((await post('/check')).reason, 'artifact_missing');
   assert.equal((await post('/save-notes', { ...payload, filename: 'flow_notes.md', content: 'Notes' })).status, 200);
   assert.equal(readFileSync(join(saved.saved_to, 'flow_notes.md'), 'utf8'), 'Notes');
+  const canvas = { ...payload, canvas: true, snapshot: 'section decor' };
+  const canvasCheck = await post('/check', canvas);
+  assert.equal(canvasCheck.unchanged, false);
+  assert.equal((await post('/save-notes', { ...canvas, filename: 'canvas_layers.json', content: '[]', content_hash: canvasCheck.hash })).status, 200);
+  assert.equal((await post('/check', canvas)).unchanged, true);
+  assert.equal((await post('/check', { ...canvas, snapshot: 'changed decor' })).unchanged, false);
+  unlinkSync(join(saved.saved_to, 'canvas_layers.json'));
+  assert.equal((await post('/check', canvas)).unchanged, false);
   assert.ok(JSON.parse(readFileSync(join(output, 'DESIGN_SYSTEM_CATALOG.json'))).Button);
   assert.match(readFileSync(join(output, 'FONTS_SETUP.md'), 'utf8'), /Inter/);
   assert.equal((await post('/check', { ...payload, project_id: 'wrong' })).status, 400);
@@ -171,4 +179,46 @@ test('bridge blocks unauthenticated requests, evil origins, non-JSON posts, and 
   await new Promise(resolve => server.close(resolve));
   rmSync(output, { recursive: true, force: true });
  }
+});
+
+test('full-document reconciliation removes deleted exports and preserves moved frames under old paths', async () => {
+  const output = mkdtempSync(join(tmpdir(), 'figma-prune-'));
+  const server = createBridge({ output, projectId: 'test', root: output });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const payload = { project_id: 'test', document: { id: 'doc', name: 'Design' } };
+  async function post(route, data) {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}${route}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${server.bridgeToken}` },
+      body: JSON.stringify({ ...payload, ...data })
+    });
+    return { status: response.status, ...await response.json() };
+  }
+  const page = { id: 'page', name: 'Page' };
+  const section = { id: 'section', name: 'Old section' };
+  const moved = { id: 'moved', name: 'Moved' };
+  const deleted = { id: 'deleted', name: 'Deleted' };
+  const excluded = { id: 'excluded', name: 'Excluded' };
+  try {
+    const files = [{ name: 'spec.json', content: '{}' }];
+    const kept = await post('/save', { node_path: [page, section, moved], files });
+    const gone = await post('/save', { node_path: [page, section, deleted], files });
+    const omitted = await post('/save', { node_path: [excluded], files });
+    const notes = await post('/save-notes', { node_path: [page, section], content: 'Old notes' });
+    assert.equal((await post('/check', { node_path: [page, moved] })).status, 200);
+    assert.equal((await post('/document/reconcile', { documentId: 'doc', liveIds: [] })).status, 400);
+    const inventory = { documentId: 'doc', liveIds: ['page', 'moved', 'excluded'] };
+    assert.equal((await post('/document/reconcile', inventory)).removed, 2);
+    assert.equal((await post('/document/reconcile', inventory)).removed, 0);
+    assert.equal(readFileSync(join(kept.saved_to, 'spec.json'), 'utf8'), '{}');
+    assert.equal(readFileSync(join(omitted.saved_to, 'spec.json'), 'utf8'), '{}');
+    assert.throws(() => readFileSync(join(gone.saved_to, 'spec.json')), { code: 'ENOENT' });
+    assert.throws(() => readFileSync(notes.file), { code: 'ENOENT' });
+    const nodes = JSON.parse(readFileSync(join(output, 'export-manifest.json'))).documents.doc.nodes;
+    assert.deepEqual(Object.keys(nodes).sort(), ['excluded', 'moved', 'page']);
+    assert.equal(nodes.moved.parentId, 'page');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    rmSync(output, { recursive: true, force: true });
+  }
 });

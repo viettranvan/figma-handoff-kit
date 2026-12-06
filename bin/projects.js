@@ -1,10 +1,28 @@
-import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, statSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, statSync, realpathSync, rmSync, linkSync } from 'node:fs';
 import { resolve, dirname, basename, relative, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { select, text, confirm, isCancel } from '@clack/prompts';
 
 export const registryFile = process.env.FIGMA_EXPORT_REGISTRY || join(homedir(), '.config', 'figma-export', 'projects.json');
+export function persistentBridgeToken(port) {
+  if (process.env.FIGMA_BRIDGE_TOKEN) return process.env.FIGMA_BRIDGE_TOKEN;
+  const file = join(dirname(bridgeStatePath(port)), 'bridge-token');
+  if (!existsSync(file)) {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const temp = file + '.' + randomUUID();
+    try {
+      writeFileSync(temp, (readBridgeToken(port) || randomBytes(24).toString('base64url')) + '\n', { flag: 'wx', mode: 0o600 });
+      try { linkSync(temp, file); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+    } finally {
+      rmSync(temp, { force: true });
+    }
+  }
+  const token = readFileSync(file, 'utf8').trim();
+  if (!token) throw new Error('Stored bridge token is empty');
+  return token;
+}
 export function bridgeStatePath(port) {
   return join(dirname(process.env.FIGMA_EXPORT_REGISTRY || registryFile), `bridge-${port}.json`);
 }
@@ -60,6 +78,7 @@ export function registerProject(project, { automatic = false } = {}) {
     throw new Error('This project was unregistered. Run figma-handoff init here to register it again explicitly.');
   }
   const index = state.projects.findIndex(p => p.root === project.root);
+  if (automatic && index >= 0 && state.projects[index].projectId === project.projectId) project = { ...state.projects[index], ...project };
   if (index >= 0) state.projects[index] = project; else state.projects.push(project);
   state.removedProjects = state.removedProjects.filter(p => p.root !== project.root);
   writeRegistry(state);
@@ -70,17 +89,18 @@ function answer(value) {
   if (isCancel(value)) throw new Error('Cancelled; no bridge was started.');
   return value;
 }
-export async function addProject(root, outputDir) {
+export async function addProject(root, outputDir, { configure = async project => project, projectId } = {}) {
   if (!root) root = resolve(answer(await text({ message: 'Project directory', placeholder: process.cwd(), defaultValue: process.cwd() })));
   root = realpathSync(root);
   const state = readRegistry();
   const previous = [...state.projects, ...state.removedProjects].find(p => p.root === root);
   if (outputDir === undefined) outputDir = answer(await text({ message: 'Output directory relative to project', placeholder: 'figma/exports', defaultValue: previous?.outputDir || 'figma/exports' }));
-  const project = validateProject({ ...previous, root, outputDir: outputDir.trim() || 'figma/exports', projectId: previous?.projectId || randomUUID() });
+  const draft = validateProject({ ...previous, root, outputDir: outputDir.trim() || 'figma/exports', projectId: projectId || previous?.projectId || randomUUID() });
+  const project = await configure(draft);
   mkdirSync(resolve(root, project.outputDir), { recursive: true });
   return registerProject(project);
 }
-export async function chooseProject(forceSelect = false) {
+export async function chooseProject(forceSelect = false, configure) {
   const projects = readProjects();
   const matches = projects.filter(p => { const rel = relative(p.root, process.cwd()); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\'); }).sort((a,b) => b.root.length - a.root.length);
   if (!forceSelect && matches.length) return validateProject(matches[0]);
@@ -89,7 +109,7 @@ export async function chooseProject(forceSelect = false) {
     message: 'Choose a project',
     options: [...projects.map(p => ({ value: p.root, label: basename(p.root), hint: `${p.root} → ${p.outputDir}` })), { value: '__add__', label: 'Add a new project' }]
   }));
-  return value === '__add__' ? addProject() : validateProject(projects.find(p => p.root === value));
+  return value === '__add__' ? addProject(undefined, undefined, { configure }) : validateProject(projects.find(p => p.root === value));
 }
 
 async function bridgeHealth() {

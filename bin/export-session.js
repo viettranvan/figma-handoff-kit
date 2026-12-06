@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { createBridge } from './bridge.js';
 import { openFigma } from './open-figma.js';
-import { bridgeAuthHeaders, readBridgeToken, removeBridgeSession, writeBridgeSession } from './projects.js';
+import { bridgeAuthHeaders, readBridgeToken, persistentBridgeToken, removeBridgeSession, writeBridgeSession } from './projects.js';
 
 export function pairedFileAccess(project, target, status, explicit = false) {
   return !status.fileKey && (explicit || Boolean(status.documentId && project.figmaBindings?.[target.fileKey] === status.documentId));
@@ -24,7 +24,7 @@ export async function prepareExport({ project, port, url, launch = openFigma, wa
     try { health = await fetch(base + '/health', { headers: authHeaders(), signal: AbortSignal.timeout(3000) }).then(r => r.json()); }
     catch (error) {
       if (error.cause?.code !== 'ECONNREFUSED') throw new Error(`Cannot inspect port ${port}; ${error.message}`);
-      server = createBridge({ output: resolve(project.root, project.outputDir), projectId: project.projectId, root: project.root });
+      server = createBridge({ output: resolve(project.root, project.outputDir), projectId: project.projectId, root: project.root, bridgeToken: persistentBridgeToken(port) });
       await new Promise((done, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', done); });
       token = server.bridgeToken;
       writeBridgeSession({ port, token, projectId: project.projectId });
