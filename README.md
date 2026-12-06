@@ -74,34 +74,58 @@ Every ZIP export renders the selected screens again. ZIP mode does not read loca
 
 1. Run `figma-handoff start` on the **same computer** as Figma and leave the terminal open.
 2. Choose **Save to project** in the plugin.
-3. Copy the **Token** printed by `figma-handoff start` into the plugin's bridge token prompt when asked (remembered locally for that bridge session).
+3. Copy the **Token** printed by `figma-handoff start` into the plugin's bridge token prompt when asked (remembered locally across restarts).
 4. Check the displayed project and output directory before exporting.
 5. Choose scope and image size, then export. Stop the bridge with Ctrl+C when finished.
 
-The bridge listens on loopback port 3055 and requires the per-session Bearer token for project metadata and uploads. If busy, the CLI offers Stop or Exit; it never force-kills a listener automatically. If a browser blocks local access, allow local-network access or use Figma Desktop. The plugin includes Retry and copyable setup commands.
+The bridge listens on loopback port 3055 and requires the locally persisted Bearer token for project metadata and uploads. If busy, the CLI offers Stop or Exit; it never force-kills a listener automatically. If a browser blocks local access, allow local-network access or use Figma Desktop. The plugin includes Retry and copyable setup commands.
 
 ## Connect to a shared team export server (MCP)
 
-Developers who only need to read already-exported specs from a shared server do **not** need the Figma plugin or Python. Works on **macOS, Linux, and Windows** (Node.js 20+ and OpenSSH Client required; Windows 10/11 includes OpenSSH Client in *Settings → System → Optional features*):
+Developers who only need to read already-exported specs and assets from a shared server do **not** need the Figma plugin or Python. Works on **macOS, Linux, and Windows** (Node.js 20+ and OpenSSH Client required; Windows 10/11 includes OpenSSH Client in *Settings → System → Optional features*):
 
-```sh
-# macOS / Linux / Windows (no global install needed)
-npx --yes --package=figma-handoff-kit@latest figma-handoff connect --host <SERVER_HOST> --port <PORT>
+### 1. Teammate onboarding (3 steps)
 
-# Or after installing globally (npm install -g figma-handoff-kit)
-figma-handoff connect --host <SERVER_HOST> --port <PORT>
-```
+1. **Generate a key and test access:**
 
-`figma-handoff connect`:
-- Generates or selects a dedicated SSH key (`~/.ssh/figma_handoff_ed25519` on macOS/Linux, `%USERPROFILE%\.ssh\figma_handoff_ed25519` on Windows).
-- Tests the read-only `figma-handoff mcp` connection over SSH.
-- If access is not granted yet, highlights and copies your public key (`ssh-ed25519 ...`) to your clipboard to send to your team admin.
-- Once authorized, configures Claude Code, Codex CLI, Cursor, or Antigravity (or prints JSON/TOML snippets for other clients).
+   ```sh
+   # macOS / Linux / Windows (no global install needed)
+   npx --yes --package=figma-handoff-kit@latest figma-handoff connect --host <SERVER_HOST> --port <PORT>
+
+   # Or after installing globally (npm install -g figma-handoff-kit)
+   figma-handoff connect --host <SERVER_HOST> --port <PORT>
+   ```
+
+   Pass `--user <name>` if your server uses an SSH username other than `figma-reader`. On first run, `connect`:
+   - Creates a dedicated SSH key (`~/.ssh/figma_handoff_ed25519` on macOS/Linux, `%USERPROFILE%\.ssh\figma_handoff_ed25519` on Windows) unless you choose an existing one.
+   - Prompts to save an SSH config alias (`figma-handoff-vps` by default, or pass `--write-ssh-config`). Saving the alias lets `figma-handoff browse` work later without re-typing `--host` and `--port`.
+   - Probes the server's read-only `figma-handoff mcp` endpoint (`StrictHostKeyChecking=accept-new`). If your key is not approved yet, it highlights and copies your public key (`ssh-ed25519 ...`) to the clipboard and prints the exact command to re-run later.
+
+2. **Send your public key to your team admin** so they can register it on the server with `figma-handoff readers add ...`.
+
+3. **Finish client configuration:** re-run the printed `figma-handoff connect ...` command. Once authorized, select the AI clients to configure (`Claude Code`, `Codex CLI`, `Cursor`, `Antigravity`, or print JSON/TOML snippets for `VS Code`, `Windsurf`, `T3 Code`, etc.), then restart the AI client.
+
+### 2. Available MCP tools
+
+- `list_projects` — list mounted projects, exported documents, node counts, and design system/font availability.
+- `list_tree` — browse or filter pages, sections, and frames (`project`, `document`, `query`, `nodeId`, `depth`, `limit`, `offset`).
+- `list_canvas_bounds` — read exported frame/section bounds and standalone canvas layers (`project`, `document`, `scope`, `offset`).
+- `get_flow_notes` — read `flow_notes.md` for a section or frame plus any ancestor section notes.
+- `get_frame` — read a frame's `spec.md`, available files, optional compressed preview or original screenshot (`include_screenshot`: `false`, `"preview"`, or `"original"`), and optional JSON specs (`include_json: true`).
+- `get_asset` — list entries from a frame's `assets_manifest.json` (omit `asset`), or read a specific exported asset by `filename` (e.g. `"assets/logo_1_2.svg"` or `"logo_1_2.svg"`) or `nodeId`. Returns raw UTF-8 markup for `.svg` files, or an MCP image payload for raster files (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`) with `mode` (`"auto"`, `"preview"`, `"original"`) and optional `include_base64: true` when within the server size limit.
+- `get_design_system` — query `DESIGN_SYSTEM_CATALOG.json` and `FONTS_SETUP.md`.
+- `search_specs` — search text across `flow_notes.md` and `spec.md`.
+
+### 3. Visual browser (`figma-handoff browse`)
 
 To visually browse screens, screenshots, flow notes, and Node IDs in your browser over the same read-only SSH MCP tunnel (without SFTP or extra server ports):
 
 ```sh
+# Uses the saved "figma-handoff-vps" alias if configured via connect
 figma-handoff browse
+
+# Or specify the server directly
+figma-handoff browse --host <SERVER_HOST> --port <PORT>
 ```
 
 Use **Canvas** to arrange exported screens by section. Screen positions use their
@@ -110,8 +134,38 @@ Ctrl/Cmd + scroll, drag the background to pan, and double-click a screen for its
 details. Drag a title to adjust the layout locally, or use **Reset layout** to
 clear those adjustments.
 
+### 4. Server admin setup & key management
 
-Server admins can manage read-only keys securely with `figma-handoff readers` (interactive wizard or flags) and serve exports via `figma-handoff mcp --config /path/to/mcp.json`.
+1. Create an MCP config file (for example `/etc/figma-handoff/mcp.json`) mapping project names to export directories:
+
+   ```json
+   {
+     "projects": [
+       { "name": "web", "dir": "/srv/figma-exports/web/export" },
+       { "name": "mobile", "dir": "/srv/figma-exports/mobile/export" }
+     ]
+   }
+   ```
+
+2. Ensure the dedicated read-only SSH user (e.g. `figma-reader`) has read access to each export directory and write access to the MCP preview cache directory (e.g. `/var/cache/figma-handoff-mcp/figma-reader`), with SSH configured for key-only auth and no shell/forwarding (`PermitTTY no`, `DisableForwarding yes`).
+3. Manage reader keys safely with `figma-handoff readers` (always enforces `restrict` and a forced `figma-handoff mcp` command per key):
+
+   ```sh
+   figma-handoff readers add alice --scope all --key "ssh-ed25519 AAAA..."
+   figma-handoff readers set-scope alice --scope web
+   figma-handoff readers list
+   figma-handoff readers revoke alice
+   figma-handoff readers lint
+   ```
+
+   Pass `--from <cidr-list>` to restrict source IPs, `--config /etc/figma-handoff/mcp.json`, and `--cache-dir <path>` as needed (or set defaults in `/etc/figma-handoff/readers.json`).
+
+### 5. Troubleshooting SSH MCP connections
+
+- **`Permission denied (publickey)` after sending your key:** confirm `--host`, `--port`, and `--user` (default `figma-reader`) match the server, and verify the admin added the exact `.pub` key (`~/.ssh/figma_handoff_ed25519.pub`) via `figma-handoff readers list`.
+- **`Host key verification failed` in an AI client:** happens when manually pasting an MCP `ssh -T -o BatchMode=yes ...` snippet without accepting the server fingerprint first. Run `figma-handoff connect --host <SERVER_HOST> --port <PORT>` once (or connect interactively with `ssh -T -p <PORT> figma-reader@<SERVER_HOST>` and accept the host key).
+- **Connection timed out or refused:** check that `<PORT>` is reachable from your network (firewall/security group or VPN/Tailscale).
+- **Windows `ssh` / `ssh-keygen` not found:** enable *OpenSSH Client* in *Settings → System → Optional features*, then open a new terminal.
 
 ## Storage and incremental export
 

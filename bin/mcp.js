@@ -31,6 +31,15 @@ const TOOLS = [
     }
   },
   {
+    name: 'list_canvas_bounds',
+    description: 'Read exported frame bounds for a project or a subtree.',
+    inputSchema: {
+      type: 'object',
+      properties: { project: { type: 'string' }, document: { type: 'string' }, scope: { type: 'string' }, offset: { type: 'integer', minimum: 0 } },
+      additionalProperties: false
+    }
+  },
+  {
     name: 'get_flow_notes',
     description: 'Read flow_notes.md for a section or frame, plus any flow_notes.md found in ancestor sections.',
     inputSchema: {
@@ -59,6 +68,23 @@ const TOOLS = [
         },
         include_json: { type: 'boolean', description: 'Also include spec.json, design_tokens.json, components_used.json, and assets_manifest.json (default false).' },
         max_spec_chars: { type: 'number', description: 'Truncate spec.md after this many characters (default 45000).' }
+      },
+      required: ['path_or_id'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_asset',
+    description: 'List assets from a frame\'s assets_manifest.json or read a specific exported SVG/image asset file.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
+        path_or_id: { type: 'string', description: 'Frame Figma node ID (e.g. "123:456" or "123-456") or relative export path.' },
+        document: { type: 'string', description: 'Disambiguate document/platform when multiple documents contain the same node ID.' },
+        asset: { type: 'string', description: 'Asset filename (e.g. "assets/icon_1_2.svg" or "icon_1_2.svg") or asset nodeId from assets_manifest.json. Omit to list all assets in the frame.' },
+        mode: { type: 'string', enum: ['auto', 'preview', 'original'], description: 'For raster images: "auto" (default, original if within size limit else preview), "preview" (compressed JPEG), or "original".' },
+        include_base64: { type: 'boolean', description: 'Include raw base64 string in text JSON for binary/raster assets within size limit (default false; SVGs always return UTF-8 text).' }
       },
       required: ['path_or_id'],
       additionalProperties: false
@@ -178,6 +204,29 @@ function formatFrameResponse(frame) {
   return { content };
 }
 
+function formatAssetResponse(result) {
+  if (result.kind === 'list') {
+    return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+  }
+  if (result.kind === 'svg') {
+    return {
+      content: [
+        { type: 'text', text: JSON.stringify(result.metadata, null, 2) },
+        { type: 'text', text: result.content }
+      ]
+    };
+  }
+  const content = [{ type: 'text', text: JSON.stringify(result.metadata, null, 2) }];
+  if (result.image) {
+    content.push({
+      type: 'image',
+      data: result.image.data,
+      mimeType: result.image.mimeType
+    });
+  }
+  return { content };
+}
+
 export function createMcpHandler(store, { version = '0.0.0' } = {}) {
   function callTool(name, args = {}) {
     if (args !== undefined && (args === null || typeof args !== 'object' || Array.isArray(args))) {
@@ -190,10 +239,14 @@ export function createMcpHandler(store, { version = '0.0.0' } = {}) {
         return { content: [{ type: 'text', text: JSON.stringify(store.listProjects(), null, 2) }] };
       case 'list_tree':
         return { content: [{ type: 'text', text: JSON.stringify(store.listTree(args), null, 2) }] };
+      case 'list_canvas_bounds':
+        return { content: [{ type: 'text', text: JSON.stringify(store.listCanvasBounds(args)) }] };
       case 'get_flow_notes':
         return { content: [{ type: 'text', text: JSON.stringify(store.getFlowNotes(args), null, 2) }] };
       case 'get_frame':
         return formatFrameResponse(store.getFrame(args));
+      case 'get_asset':
+        return formatAssetResponse(store.getAsset(args));
       case 'get_design_system':
         return { content: [{ type: 'text', text: JSON.stringify(store.getDesignSystem(args), null, 2) }] };
       case 'search_specs':

@@ -104,7 +104,39 @@ async function seedFixtureExports(root) {
             }
           })
         },
-        { name: 'fonts_guide.json', content: JSON.stringify({ fonts: [{ family: 'Inter', weights: [400, 600] }] }) }
+        { name: 'fonts_guide.json', content: JSON.stringify({ fonts: [{ family: 'Inter', weights: [400, 600] }] }) },
+        {
+          name: 'assets_manifest.json',
+          content: JSON.stringify([
+            {
+              filename: 'assets/logo_10_3.svg',
+              format: 'SVG',
+              nodeId: '10:3',
+              nodeName: 'Logo',
+              dimensions: '24×24px',
+              purpose: 'Icon / Vector graphic'
+            },
+            {
+              filename: 'assets/hero_10_4.png',
+              format: 'PNG',
+              nodeId: '10:4',
+              nodeName: 'Hero',
+              dimensions: '64×48px',
+              purpose: 'Original image bytes'
+            },
+            {
+              filename: 'assets/hero_alt_10_4.png',
+              format: 'PNG',
+              nodeId: '10:4',
+              nodeName: 'Hero',
+              dimensions: '64×48px',
+              purpose: 'Original image bytes'
+            }
+          ])
+        },
+        { name: 'assets/logo_10_3.svg', content: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>' },
+        { name: 'assets/hero_10_4.png', type: 'base64', content: pngB64 },
+        { name: 'assets/hero_alt_10_4.png', type: 'base64', content: pngB64 }
       ]
     });
 
@@ -363,7 +395,8 @@ test('MCP JSON-RPC handler and CLI stdio process work end-to-end without polluti
     assert.equal(stderr, '');
     assert.equal(lines.length, 4);
     assert.equal(lines[0].result.protocolVersion, '2025-03-26');
-    assert.equal(lines[1].result.tools.length, 6);
+    assert.equal(lines[1].result.tools.length, 8);
+    assert.ok(lines[1].result.tools.some(t => t.name === 'get_asset'));
     assert.equal(JSON.parse(lines[2].result.content[0].text)[0].name, 'sap');
 
     const frameContent = lines[3].result.content;
@@ -389,6 +422,155 @@ test('MCP JSON-RPC handler and CLI stdio process work end-to-end without polluti
     assert.equal(streamMsgs.length, 2);
     assert.equal(streamMsgs[0].error.code, -32600);
     assert.equal(streamMsgs[1].id, 9);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Canvas scope includes positioned sections and standalone layers without flow notes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fhk-canvas-'));
+  const output = join(root, 'export');
+  const bridge = createBridge({ output, projectId: 'sap-id', root });
+  await new Promise(resolve => bridge.listen(0, '127.0.0.1', resolve));
+  try {
+    const absoluteBounds = { x: -240, y: 180, width: 900, height: 500 };
+    const relativeBounds = { ...absoluteBounds, x: 60, y: 40 };
+    const page = { id: '1:1', name: 'Design', nodeType: 'PAGE' };
+    const section = { id: '1:2', name: 'Sign in & SSO', nodeType: 'SECTION', absoluteBounds, relativeBounds };
+    const layers = [
+      { id: '1:3', nodeType: 'CONNECTOR', order: 0, bounds: { x: 10, y: 220, width: 80, height: 3 },
+        connector: { start: { endpointNodeId: '1:5' }, end: { endpointNodeId: '1:6' } }, svg: '<svg/>' },
+      { id: '1:4', nodeType: 'TEXT', name: 'User action', order: 1, bounds: { x: 10, y: 180, width: 80, height: 20 }, svg: '<svg/>' }
+    ];
+    const response = await fetch(`http://127.0.0.1:${bridge.address().port}/save-notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bridge.bridgeToken}` },
+      body: JSON.stringify({ project_id: 'sap-id', document: { id: 'doc', name: 'SAP' }, node_path: [page, section],
+        filename: 'canvas_layers.json', content: JSON.stringify(layers) })
+    });
+    assert.equal(response.status, 200);
+    const store = createMcpStore({ projects: loadMcpProjects({ dirs: [`sap=${output}`] }), cacheDir: join(root, 'cache') });
+    const items = store.listCanvasBounds({ project: 'sap' }).items;
+    assert.equal(items.length, 2);
+    const result = items.find(item => item.nodeType === 'SECTION');
+    assert.equal(result.parentId, page.id);
+    assert.deepEqual(result.absoluteBounds, absoluteBounds);
+    assert.deepEqual(result.relativeBounds, relativeBounds);
+    assert.deepEqual(result.layers, layers);
+    assert.deepEqual(store.listCanvasBounds({ project: 'sap', document: 'doc', scope: result.path }).items, [result]);
+  } finally {
+    bridge.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('MCP get_asset lists manifest, returns SVG text and raster images, and enforces path security', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fhk-mcp-asset-'));
+  try {
+    const { sapOut, scbOut } = await seedFixtureExports(root);
+    const cacheDir = join(root, 'cache');
+    const png = makeSolidPng(80, 60);
+    const fakeJpeg = Buffer.from('ffd8ffe000104a4649460001ffd9', 'hex');
+
+    const store = createMcpStore({
+      projects: loadMcpProjects({ dirs: [`sap=${sapOut}`, `scb=${scbOut}`] }),
+      cacheDir
+    });
+
+    // 1. Omit asset -> lists assets_manifest.json entries without loading spec.json
+    const listed = store.getAsset({ project: 'sap', path_or_id: '10:2', document: 'web' });
+    assert.equal(listed.kind, 'list');
+    assert.equal(listed.hasManifest, true);
+    assert.equal(listed.count, 3);
+    assert.equal(listed.assets[0].filename, 'assets/logo_10_3.svg');
+
+    // 2. Read SVG by full filename, basename, and nodeId
+    const svgByFull = store.getAsset({ project: 'sap', path_or_id: '10:2', document: 'web', asset: 'assets/logo_10_3.svg' });
+    assert.equal(svgByFull.kind, 'svg');
+    assert.equal(svgByFull.metadata.mimeType, 'image/svg+xml');
+    assert.equal(svgByFull.metadata.manifestEntry.nodeId, '10:3');
+    assert.match(svgByFull.content, /<svg /);
+
+    const svgByBase = store.getAsset({ project: 'sap', path_or_id: '10:2', document: 'web', asset: 'logo_10_3.svg' });
+    assert.equal(svgByBase.content, svgByFull.content);
+
+    const svgByNode = store.getAsset({ project: 'sap', path_or_id: '10:2', document: 'web', asset: '10:3' });
+    assert.equal(svgByNode.metadata.filename, 'assets/logo_10_3.svg');
+
+    // 3. Ambiguous nodeId across multiple image fills requires filename
+    assert.throws(
+      () => store.getAsset({ project: 'sap', path_or_id: '10:2', document: 'web', asset: '10:4' }),
+      /Multiple assets match nodeId/
+    );
+
+    // 4. Raster PNG returns image payload and optional raw base64 only when requested
+    const pngDefault = store.getAsset({ project: 'sap', path_or_id: '10:2', document: 'web', asset: 'assets/hero_10_4.png' });
+    assert.equal(pngDefault.kind, 'image');
+    assert.equal(pngDefault.image.mimeType, 'image/png');
+    assert.equal(pngDefault.image.mode, 'original');
+    assert.equal(pngDefault.metadata.base64, undefined);
+
+    const pngWithB64 = store.getAsset({ project: 'sap', path_or_id: '10:2', document: 'web', asset: 'assets/hero_10_4.png', include_base64: true });
+    assert.ok(typeof pngWithB64.metadata.base64 === 'string' && pngWithB64.metadata.base64.length > 0);
+
+    // 5. Oversized raster asset falls back to preview JPEG and omits original base64
+    const bigFrameRel = 'Course Builder--fde18467d395/Design--70a37d8f972f/Analytics--7e652e449d20';
+    const bigAssetsDir = join(scbOut, bigFrameRel, 'assets');
+    mkdirSync(bigAssetsDir, { recursive: true });
+    writeFileSync(join(bigAssetsDir, 'big_20_9.png'), png);
+    writeFileSync(join(scbOut, bigFrameRel, 'assets_manifest.json'), JSON.stringify([
+      { filename: 'assets/big_20_9.png', format: 'PNG', nodeId: '20:9', nodeName: 'Big' }
+    ]));
+
+    const smallCapStore = createMcpStore({
+      projects: [{ id: 'scb-id', name: 'scb', dir: scbOut }],
+      cacheDir: join(root, 'cache-cap'),
+      maxImageBytes: png.length - 10,
+      convertImage: ({ destPath }) => {
+        writeFileSync(destPath, fakeJpeg);
+        return 'mock-converter';
+      }
+    });
+    const oversized = smallCapStore.getAsset({ project: 'scb', path_or_id: '20:2', asset: '20:9', include_base64: true });
+    assert.equal(oversized.kind, 'image');
+    assert.equal(oversized.image.mimeType, 'image/jpeg');
+    assert.equal(oversized.image.mode, 'preview');
+    assert.match(oversized.metadata.warning, /exceeds/);
+    assert.equal(oversized.metadata.base64, undefined);
+    assert.match(oversized.metadata.base64Omitted, /original file/);
+
+    // 6. Security: blocks traversal, non-assets files, and symlinks inside assets/
+    assert.throws(() => store.getAsset({ project: 'sap', path_or_id: '10:2', document: 'web', asset: '../spec.json' }), /Invalid export path/);
+    assert.throws(() => store.getAsset({ project: 'sap', path_or_id: '10:2', document: 'web', asset: 'spec.json' }), /Asset not found/);
+    const signInAssets = join(sapOut, 'SAP Portal--8f8587daf3f6/Web App--d6b5915c4605/Auth Section--5e01603443fb/Sign In--665ca27fc427/assets');
+    symlinkSync(join(scbOut, 'export-manifest.json'), join(signInAssets, 'escape.svg'));
+    assert.throws(
+      () => store.getAsset({ project: 'sap', path_or_id: '10:2', document: 'web', asset: 'assets/escape.svg' }),
+      /Symlink export paths are not allowed/
+    );
+
+    // 7. JSON-RPC handler formats list, SVG (metadata + raw SVG text), and PNG (metadata + image block)
+    const { handleMessage } = createMcpHandler(store, { version: '0.2.8' });
+    const rpcSvg = handleMessage({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: { name: 'get_asset', arguments: { project: 'sap', path_or_id: '10:2', document: 'web', asset: '10:3' } }
+    });
+    assert.equal(rpcSvg.result.isError, undefined);
+    assert.equal(rpcSvg.result.content.length, 2);
+    assert.equal(JSON.parse(rpcSvg.result.content[0].text).filename, 'assets/logo_10_3.svg');
+    assert.match(rpcSvg.result.content[1].text, /^<svg /);
+
+    const rpcPng = handleMessage({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'get_asset', arguments: { project: 'sap', path_or_id: '10:2', document: 'web', asset: 'assets/hero_10_4.png' } }
+    });
+    assert.equal(rpcPng.result.content.length, 2);
+    assert.equal(rpcPng.result.content[1].type, 'image');
+    assert.equal(rpcPng.result.content[1].mimeType, 'image/png');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

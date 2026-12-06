@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { readProjects } from './projects.js';
 
 const DEFAULT_MAX_IMAGE_BYTES = 3_500_000;
@@ -12,6 +12,14 @@ const DEFAULT_MAX_SPEC_CHARS = 45_000;
 const DEFAULT_DESIGN_SYSTEM_LIMIT = 100;
 const DEFAULT_TREE_LIMIT = 200;
 const DEFAULT_SEARCH_LIMIT = 25;
+const ASSET_MIME_TYPES = {
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif'
+};
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 
@@ -321,6 +329,10 @@ export function createMcpStore({
           parentId: entry.parentId || null,
           path: entry.path,
           depth: computeDepth(nodeId),
+          nodeType: entry.nodeType,
+          order: entry.order,
+          absoluteBounds: entry.absoluteBounds,
+          relativeBounds: entry.relativeBounds,
           childCount: childIds.length
         };
         docNodes.push(item);
@@ -423,6 +435,36 @@ export function createMcpStore({
         hasFontsSetup: existsSync(join(project.dir, 'FONTS_SETUP.md'))
       };
     });
+  }
+
+  function listCanvasBounds({ project: projectQuery, document, scope, offset = 0 } = {}) {
+    const project = resolveProject(projectQuery);
+    const { allNodes } = buildIndex(project);
+    const nodes = allNodes.filter(node => (!document || node.documentId === document) &&
+      (!scope || node.path === scope || node.path.startsWith(scope + '/')));
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid bounds offset');
+    const limit = 1000;
+    const items = [];
+    for (const node of nodes.slice(offset, offset + limit)) {
+      const { documentId, path, nodeType, absoluteBounds, relativeBounds, parentId, order } = node;
+      const item = { documentId, path, nodeType, absoluteBounds, relativeBounds, parentId, order };
+      if (nodeType === 'PAGE' || nodeType === 'SECTION') {
+        try {
+          const file = safePath(project.dir, path + '/canvas_layers.json');
+          if (existsSync(file)) item.layers = JSON.parse(readFileSync(file, 'utf8'));
+        } catch { /* Older exports have no standalone layers. */ }
+        items.push(item);
+        continue;
+      }
+      try {
+        const spec = JSON.parse(readFileSync(safePath(project.dir, node.path + '/spec.json'), 'utf8'));
+        const { x = 0, y = 0, width, height } = spec.bounds ?? spec;
+        if ([x, y, width, height].every(Number.isFinite) && width > 0 && height > 0) {
+          items.push({ ...item, bounds: { x, y, width, height } });
+        }
+      } catch { /* Missing or unreadable specs use estimated positions in Canvas. */ }
+    }
+    return { items, nextOffset: offset + limit < nodes.length ? offset + limit : null };
   }
 
   function listTree({ project: projectQuery, document, query, nodeId, depth, limit = DEFAULT_TREE_LIMIT, offset = 0 } = {}) {
@@ -537,23 +579,33 @@ export function createMcpStore({
     };
   }
 
-  function loadScreenshotPayload(project, target, mode) {
-    const screenshotRel = `${target.path}/screenshot.png`;
-    const screenshotPath = safePath(project.dir, screenshotRel);
-    if (!existsSync(screenshotPath)) {
-      return { image: null, warning: 'screenshot.png not found in this frame folder.' };
+  function readPngDimensionsFromFile(filePath) {
+    const header = Buffer.alloc(24);
+    const fd = openSync(filePath, 'r');
+    let bytesRead = 0;
+    try {
+      bytesRead = readSync(fd, header, 0, 24, 0);
+    } finally {
+      closeSync(fd);
     }
-    const stat = statSync(screenshotPath);
-    const originalBytes = readFileSync(screenshotPath);
-    const dimensions = readPngDimensions(originalBytes);
+    return readPngDimensions(header.subarray(0, bytesRead));
+  }
+
+  function loadImageFilePayload({ filePath, label, mimeType = 'image/png', mode, prebuiltCandidates = [] }) {
+    if (!existsSync(filePath)) {
+      return { image: null, warning: `${label} not found in this frame folder.` };
+    }
+    const stat = statSync(filePath);
+    const dimensions = mimeType === 'image/png' ? readPngDimensionsFromFile(filePath) : null;
     const meta = { sizeBytes: stat.size, dimensions };
 
     if (mode === 'original') {
       if (stat.size <= maxImageBytes) {
+        const originalBytes = readFileSync(filePath);
         return {
           meta,
           image: {
-            mimeType: 'image/png',
+            mimeType,
             data: originalBytes.toString('base64'),
             mode: 'original',
             sizeBytes: stat.size
@@ -562,24 +614,22 @@ export function createMcpStore({
         };
       }
       // Fall through to preview with explicit warning instead of crashing strict MCP clients.
-      const fallback = loadScreenshotPayload(project, target, 'preview');
+      const fallback = loadImageFilePayload({ filePath, label, mimeType, mode: 'preview', prebuiltCandidates });
       return {
         meta,
         image: fallback.image,
-        warning: `Original screenshot.png is ${(stat.size / (1024 * 1024)).toFixed(2)} MB (exceeds ${(maxImageBytes / (1024 * 1024)).toFixed(2)} MB MCP limit). ${fallback.image ? 'Returned compressed preview instead.' : fallback.warning}`
+        warning: `Original ${label} is ${(stat.size / (1024 * 1024)).toFixed(2)} MB (exceeds ${(maxImageBytes / (1024 * 1024)).toFixed(2)} MB MCP limit). ${fallback.image ? 'Returned compressed preview instead.' : fallback.warning}`
       };
     }
 
-    // Check pre-generated preview beside screenshot.png first.
-    for (const candidate of ['screenshot.preview.jpg', 'screenshot.preview.jpeg', 'screenshot.preview.webp']) {
-      const candidatePath = safePath(project.dir, `${target.path}/${candidate}`);
-      if (existsSync(candidatePath)) {
-        const bytes = readFileSync(candidatePath);
+    for (const candidate of prebuiltCandidates) {
+      if (existsSync(candidate.path)) {
+        const bytes = readFileSync(candidate.path);
         if (bytes.length <= maxImageBytes) {
           return {
             meta,
             image: {
-              mimeType: candidate.endsWith('.webp') ? 'image/webp' : 'image/jpeg',
+              mimeType: candidate.mimeType,
               data: bytes.toString('base64'),
               mode: 'preview',
               sizeBytes: bytes.length,
@@ -598,7 +648,7 @@ export function createMcpStore({
 
     mkdirSync(cacheDir, { recursive: true });
     for (const attempt of attempts) {
-      const key = hash(`${screenshotPath}\0${stat.size}\0${stat.mtimeMs}\0${attempt.maxDim}\0${attempt.quality}`);
+      const key = hash(`${filePath}\0${stat.size}\0${stat.mtimeMs}\0${attempt.maxDim}\0${attempt.quality}`);
       const cachedPath = join(cacheDir, `${key}.jpg`);
       if (existsSync(cachedPath)) {
         const cachedBytes = readFileSync(cachedPath);
@@ -618,7 +668,7 @@ export function createMcpStore({
       }
       const tmpOut = join(cacheDir, `${key}.${process.pid}.${Date.now()}.tmp.jpg`);
       const used = convertImage({
-        sourcePath: screenshotPath,
+        sourcePath: filePath,
         destPath: tmpOut,
         maxDim: attempt.maxDim,
         quality: attempt.quality,
@@ -648,10 +698,11 @@ export function createMcpStore({
     }
 
     if (stat.size <= maxImageBytes) {
+      const originalBytes = readFileSync(filePath);
       return {
         meta,
         image: {
-          mimeType: 'image/png',
+          mimeType,
           data: originalBytes.toString('base64'),
           mode: 'original-fallback',
           sizeBytes: stat.size
@@ -663,8 +714,24 @@ export function createMcpStore({
     return {
       meta,
       image: null,
-      warning: `screenshot.png is ${(stat.size / (1024 * 1024)).toFixed(2)} MB (> ${(maxImageBytes / (1024 * 1024)).toFixed(2)} MB limit) and no image resize tool (sips/ffmpeg/magick/python3-PIL) succeeded.`
+      warning: `${label} is ${(stat.size / (1024 * 1024)).toFixed(2)} MB (> ${(maxImageBytes / (1024 * 1024)).toFixed(2)} MB limit) and no image resize tool (sips/ffmpeg/magick/python3-PIL) succeeded.`
     };
+  }
+
+  function loadScreenshotPayload(project, target, mode) {
+    const screenshotRel = `${target.path}/screenshot.png`;
+    const screenshotPath = safePath(project.dir, screenshotRel);
+    const prebuiltCandidates = ['screenshot.preview.jpg', 'screenshot.preview.jpeg', 'screenshot.preview.webp'].map(candidate => ({
+      path: safePath(project.dir, `${target.path}/${candidate}`),
+      mimeType: candidate.endsWith('.webp') ? 'image/webp' : 'image/jpeg'
+    }));
+    return loadImageFilePayload({
+      filePath: screenshotPath,
+      label: 'screenshot.png',
+      mimeType: 'image/png',
+      mode,
+      prebuiltCandidates
+    });
   }
 
   function getFrame({
@@ -749,6 +816,152 @@ export function createMcpStore({
       jsonData,
       image,
       imageWarning
+    };
+  }
+
+  function getAsset({
+    project: projectQuery,
+    path_or_id,
+    document,
+    asset,
+    mode = 'auto',
+    include_base64 = false
+  } = {}) {
+    if (!['auto', 'preview', 'original'].includes(mode)) {
+      throw new Error('mode must be "auto", "preview", or "original"');
+    }
+    const includeBase64 = Boolean(include_base64);
+    const project = resolveProject(projectQuery);
+    const target = resolveTarget(project, path_or_id, document);
+
+    const manifestPath = safePath(project.dir, `${target.path}/assets_manifest.json`);
+    const hasManifest = existsSync(manifestPath);
+    let manifestEntries = [];
+    if (hasManifest) {
+      const parsed = readJsonSafe(manifestPath, []);
+      if (Array.isArray(parsed)) manifestEntries = parsed;
+    }
+
+    const assetsRoot = safePath(project.dir, `${target.path}/assets`);
+
+    if (asset === undefined || asset === null) {
+      let assets = manifestEntries;
+      if (!hasManifest && existsSync(assetsRoot) && statSync(assetsRoot).isDirectory()) {
+        assets = readdirSync(assetsRoot)
+          .sort()
+          .map(name => ({ filename: `assets/${name}` }));
+      }
+      return {
+        kind: 'list',
+        project: project.name,
+        frameNodeId: target.nodeId,
+        frameName: target.name,
+        framePath: target.path,
+        documentName: target.documentName,
+        platform: target.platform,
+        hasManifest,
+        count: assets.length,
+        assets
+      };
+    }
+
+    if (typeof asset !== 'string' || !asset.trim()) {
+      throw new Error('asset must be a non-empty filename or nodeId');
+    }
+
+    const rawQuery = asset.trim();
+    const normQuery = rawQuery.replace(/\\/g, '/').replace(/^\.\//, '');
+
+    let matchedEntry = manifestEntries.find(e => e && typeof e.filename === 'string' && e.filename.replace(/\\/g, '/') === normQuery) || null;
+    if (!matchedEntry && !normQuery.includes('/')) {
+      matchedEntry = manifestEntries.find(e => e && typeof e.filename === 'string' && e.filename.replace(/\\/g, '/') === `assets/${normQuery}`) || null;
+    }
+    if (!matchedEntry) {
+      const normId = normalizeNodeId(rawQuery);
+      const idMatches = manifestEntries.filter(e => e && typeof e.nodeId === 'string' && (e.nodeId === rawQuery || e.nodeId === normId));
+      if (idMatches.length > 1) {
+        const choices = idMatches.map(m => m.filename).join(', ');
+        throw new Error(`Multiple assets match nodeId "${rawQuery}" in ${target.path}. Specify filename: ${choices}`);
+      }
+      if (idMatches.length === 1) matchedEntry = idMatches[0];
+    }
+
+    const candidateRel = matchedEntry
+      ? String(matchedEntry.filename || '')
+      : (normQuery.startsWith('assets/') ? normQuery : `assets/${normQuery}`);
+    const cleanRel = candidateRel.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!cleanRel.startsWith('assets/') || cleanRel === 'assets/') {
+      throw new Error(`Invalid asset path "${candidateRel}": must be inside assets/`);
+    }
+
+    const absAssetPath = safePath(assetsRoot, cleanRel.slice('assets/'.length));
+    if (!existsSync(absAssetPath) || !statSync(absAssetPath).isFile()) {
+      throw new Error(`Asset not found in ${target.path}: ${cleanRel}`);
+    }
+
+    const ext = extname(absAssetPath).toLowerCase();
+    const mimeType = ASSET_MIME_TYPES[ext] || 'application/octet-stream';
+    const stat = statSync(absAssetPath);
+    const metadata = {
+      project: project.name,
+      frameNodeId: target.nodeId,
+      frameName: target.name,
+      framePath: target.path,
+      documentName: target.documentName,
+      platform: target.platform,
+      filename: cleanRel,
+      mimeType,
+      sizeBytes: stat.size,
+      ...(matchedEntry ? { manifestEntry: matchedEntry } : {})
+    };
+
+    if (mimeType === 'image/svg+xml') {
+      if (stat.size > maxImageBytes) {
+        throw new Error(`SVG asset "${cleanRel}" is ${(stat.size / (1024 * 1024)).toFixed(2)} MB (exceeds ${(maxImageBytes / (1024 * 1024)).toFixed(2)} MB MCP limit).`);
+      }
+      return {
+        kind: 'svg',
+        metadata,
+        content: readFileSync(absAssetPath, 'utf8')
+      };
+    }
+
+    if (mimeType.startsWith('image/')) {
+      const imageMode = mode === 'auto' ? 'original' : mode;
+      const loaded = loadImageFilePayload({
+        filePath: absAssetPath,
+        label: cleanRel,
+        mimeType,
+        mode: imageMode
+      });
+      const outMeta = {
+        ...metadata,
+        ...(loaded.meta?.dimensions ? { dimensions: loaded.meta.dimensions } : {}),
+        ...(loaded.image ? { returnedMode: loaded.image.mode, returnedMimeType: loaded.image.mimeType, returnedSizeBytes: loaded.image.sizeBytes } : {}),
+        ...(loaded.warning ? { warning: loaded.warning } : {}),
+        ...(includeBase64 && loaded.image?.mode === 'original' ? { base64: loaded.image.data } : {})
+      };
+      if (includeBase64 && loaded.image?.mode !== 'original') {
+        outMeta.base64Omitted = 'Raw base64 is only included when returning the original file within the MCP size limit.';
+      }
+      return {
+        kind: 'image',
+        metadata: outMeta,
+        image: loaded.image
+      };
+    }
+
+    if (stat.size > maxImageBytes) {
+      throw new Error(`Asset "${cleanRel}" is ${(stat.size / (1024 * 1024)).toFixed(2)} MB (exceeds ${(maxImageBytes / (1024 * 1024)).toFixed(2)} MB MCP limit).`);
+    }
+    return {
+      kind: 'binary',
+      metadata: {
+        ...metadata,
+        ...(includeBase64
+          ? { base64: readFileSync(absAssetPath).toString('base64') }
+          : { base64Omitted: 'Pass include_base64: true to retrieve binary base64 bytes.' })
+      }
     };
   }
 
@@ -885,8 +1098,10 @@ export function createMcpStore({
     projects,
     listProjects,
     listTree,
+    listCanvasBounds,
     getFlowNotes,
     getFrame,
+    getAsset,
     getDesignSystem,
     searchSpecs
   };

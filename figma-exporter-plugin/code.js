@@ -13,7 +13,13 @@ if (!localDocumentId) {
 function exportIdentity(node) {
   const path = [];
   for (let item = node; item && item.type !== "DOCUMENT"; item = item.parent) {
-    path.unshift({ id: item.id, name: item.name });
+    path.unshift({
+      id: item.id, name: item.name, nodeType: item.type,
+      order: exportProfile?.canvasOrder?.get(item.id),
+      absoluteBounds: item.absoluteBoundingBox || undefined,
+      relativeBounds: Number.isFinite(item.x)
+        ? { x: item.x, y: item.y, width: item.width, height: item.height } : undefined
+    });
   }
   const platform = exportProfile?.platform || "web";
   const suffix = platform === "web" ? "" : `:${platform}`;
@@ -46,10 +52,30 @@ function waitForUploadAck(timeoutMs = 60000) {
   });
 }
 
+const EXCLUDED_PAGES_KEY = "figmaExportExcludedPages";
+const isSeparatorPageName = name => !String(name || "").trim() || /^[-–—_\u2500\u2501\s]+$/.test(String(name).trim());
+const isDefaultExcludedPageName = name => /trash|archiv/i.test(String(name || "")) || isSeparatorPageName(name);
+
+function getDefaultExcludedPageIds(pages) {
+  return pages.filter(p => isDefaultExcludedPageName(p.name)).map(p => p.id);
+}
+
+function getExcludedPageIds(pages = figma.root.children) {
+  const raw = figma.root.getPluginData(EXCLUDED_PAGES_KEY);
+  if (!raw) return getDefaultExcludedPageIds(pages);
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.filter(id => typeof id === "string");
+  } catch {}
+  return getDefaultExcludedPageIds(pages);
+}
+
 function getStatusInfo() {
   const selection = figma.currentPage.selection;
   const currentPage = figma.currentPage;
-  const pages = figma.root.children.map(p => ({ id: p.id, name: p.name }));
+  const pages = figma.root.children.map(p => ({ id: p.id, name: p.name, separator: isSeparatorPageName(p.name) }));
+  const defaultExcludedPageIds = getDefaultExcludedPageIds(pages);
+  const excludedPageIds = getExcludedPageIds(pages);
 
   let pageScreens = 0;
   let pageSections = 0;
@@ -83,6 +109,8 @@ function getStatusInfo() {
     pageSections: pageSections,
     totalPages: pages.length,
     pagesList: pages,
+    excludedPageIds: excludedPageIds,
+    defaultExcludedPageIds: defaultExcludedPageIds,
     hasSelection: selection.length > 0,
     selectionName: selection.length > 0 ? selection[0].name : "Chưa chọn mục nào",
     selectionScreens: selScreens,
@@ -1586,11 +1614,32 @@ function generateComponentSnippetsHtml(screenName, componentsUsed, fontGuide) {
 
 let checkResolver = null;
 let forceExport = false;
-function checkScreen(identity, snapshot) {
+function normalizeFramePosition(snapshot) {
+  const root = snapshot.document;
+  const { x, y } = root?.absoluteBoundingBox || {};
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+  function visit(node) {
+    for (const key of ["absoluteBoundingBox", "absoluteRenderBounds"]) {
+      if (node[key]) {
+        node[key].x -= x;
+        node[key].y -= y;
+      }
+    }
+    for (const child of node.children || []) visit(child);
+  }
+  visit(root);
+  if (root.relativeTransform) {
+    root.relativeTransform[0][2] = 0;
+    root.relativeTransform[1][2] = 0;
+  }
+  return true;
+}
+
+function checkScreen(identity, snapshot, canvas = false) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { checkResolver = null; reject(new Error("Change check timed out")); }, 60000);
     checkResolver = result => { clearTimeout(timer); checkResolver = null; result.error ? reject(new Error(result.error)) : resolve(result); };
-    sendUI({ type: "CHECK_SCREEN", ...identity, snapshot });
+    sendUI({ type: "CHECK_SCREEN", ...identity, snapshot, canvas });
   });
 }
 
@@ -1607,7 +1656,12 @@ async function exportScreenNode(node, currentPath, scale) {
   let phaseStart = Date.now();
   // JSON_REST captures the resolved subtree before expensive image rendering.
   const snapshot = await node.exportAsync({ format: "JSON_REST_V1" });
-  const check = await checkScreen(identity, JSON.stringify(platform === "web" ? { version: 5, scale, snapshot } : { version: 1, platform, scale, snapshot }));
+  const frameLocal = node.type === "FRAME" && ["PAGE", "SECTION"].includes(node.parent?.type)
+    && normalizeFramePosition(snapshot);
+  const check = await checkScreen(identity, JSON.stringify({
+    ...(platform === "web" ? { version: 5 } : { version: 1, platform }),
+    scale, snapshot, ...(frameLocal ? { frameLocal: true } : {})
+  }));
   profile.snapshotCheckMs = Date.now() - phaseStart;
   if (!forceExport && check.unchanged) {
     sendUI({ type: "PROGRESS_UPDATE", message: `⏭ Không đổi: ${node.name}` });
@@ -1658,6 +1712,13 @@ async function exportScreenNode(node, currentPath, scale) {
   // 2. Extract Deep Recursive DOM Tree with Native + Computed CSS, SVGs & Images
   step("extraction");
   const detailedTree = await measured(profile, 'extractionMs', () => extractDetailedNodeTree(node, context));
+  if (frameLocal) {
+    detailedTree.bounds.x = detailedTree.bounds.y = 0;
+    if (detailedTree.css?.position === "absolute") {
+      detailedTree.css.left = detailedTree.css.top = "0px";
+      detailedTree.cssString = formatCssBlock(detailedTree.css);
+    }
+  }
   finishReuseDiagnostic(context);
   phaseStart = Date.now();
 
@@ -1716,39 +1777,76 @@ async function exportScreenNode(node, currentPath, scale) {
 }
 
 // Recursive section walker
+function isScreen(node) {
+  return ["FRAME", "COMPONENT", "INSTANCE", "COMPONENT_SET"].includes(node.type)
+    && node.width >= 160 && node.height >= 100;
+}
+
 async function processNode(node, currentPath, scale) {
-  if (node.type === "SECTION") {
-    const sectionPath = [...currentPath, node.name];
-
-    // Gather UX Notes in Section
-    const notes = [];
-    for (const child of node.children) {
-      if (child.type === "TEXT" && child.characters) {
-        notes.push(child.characters);
-      }
-    }
-    if (notes.length > 0) {
-      const notesMd = `# Flow & UX Notes: ${node.name}\n\n` + notes.map(n => `- ${n}`).join("\n\n");
-      sendUI({
-        type: "UPLOAD_NOTES",
-        folder_path: sectionPath,
-        ...exportIdentity(node),
-        content: notesMd
-      });
-      if (!await waitForUploadAck(30000)) throw new Error("Notes upload failed or timed out; export stopped.");
-    }
-
-    for (const child of node.children) {
-      if (child.type === "SECTION" || child.type === "FRAME" || child.type === "COMPONENT" || child.type === "INSTANCE" || child.type === "COMPONENT_SET") {
-        await processNode(child, sectionPath, scale);
-      }
-    }
-  } else if (node.type === "FRAME" || node.type === "COMPONENT" || node.type === "INSTANCE" || node.type === "COMPONENT_SET") {
-    // Export artboard-level frames or component sets
-    if (node.width >= 160 && node.height >= 100) {
-      await exportScreenNode(node, currentPath, scale);
-    }
+  if (node.visible === false) return;
+  if (isScreen(node)) {
+    await exportScreenNode(node, currentPath, scale);
+    return;
   }
+  if (node.type !== "PAGE" && node.type !== "SECTION") return;
+
+  const folder = [...currentPath, node.name];
+  const children = node.children.filter(child => child.visible !== false);
+  const notes = [];
+  const decorations = [];
+  for (const [order, child] of children.entries()) {
+    exportProfile.canvasOrder.set(child.id, order);
+    if (child.type === "SECTION" || isScreen(child)) continue;
+    if (node.type === "SECTION" && child.type === "TEXT" && child.characters) notes.push(child.characters);
+    const bounds = child.absoluteRenderBounds ?? child.absoluteBoundingBox;
+    if (!bounds || typeof child.exportAsync !== "function") continue;
+    const connector = child.type === "CONNECTOR"
+      ? { start: child.connectorStart, end: child.connectorEnd } : undefined;
+    decorations.push({ child, layer: { id: child.id, name: child.name, nodeType: child.type, bounds, connector, order } });
+  }
+
+  const identity = exportIdentity(node);
+  let check;
+  if (!exportProfile.zip) {
+    let snapshots;
+    try {
+      snapshots = [];
+      for (const { child, layer } of decorations) {
+        snapshots.push({ ...layer, snapshot: await child.exportAsync({ format: "JSON_REST_V1" }) });
+      }
+    } catch {
+      // Some layers have no REST export. Render them without caching.
+      snapshots = null;
+    }
+    if (snapshots) check = await checkScreen(identity, JSON.stringify({ version: 1, snapshots }), true);
+  }
+
+  const files = [];
+  if (forceExport || !check?.unchanged) {
+    const layers = [];
+    let complete = true;
+    for (const { child, layer } of decorations) {
+      try {
+        const svg = await child.exportAsync({ format: "SVG_STRING" });
+        layers.push({ ...layer, svg });
+      } catch (error) {
+        complete = false;
+        exportProfile.incompleteCanvas = true;
+        sendUI({ type: "PROGRESS_UPDATE", message: `Canvas layer unavailable: ${child.name} (${error.message})` });
+      }
+    }
+    files.push({ name: "canvas_layers.json", content: JSON.stringify(layers), content_hash: complete ? check?.hash : undefined });
+  }
+  if (node.type === "SECTION") files.push({
+    name: "flow_notes.md",
+    content: notes.length ? `# Flow & UX Notes: ${node.name}\n\n` + notes.map(n => `- ${n}`).join("\n\n") : ""
+  });
+  if (files.length) {
+    sendUI({ type: "UPLOAD_NOTES", folder_path: folder, ...identity, files });
+    if (!await waitForUploadAck()) throw new Error("Canvas metadata upload failed or timed out; export stopped.");
+  }
+
+  for (const child of children) await processNode(child, folder, scale);
 }
 
 async function waitForExportTarget(nodeId, timeoutMs = 30000) {
@@ -1776,6 +1874,10 @@ figma.ui.onmessage = async (msg) => {
   if (msg.type === "SET_LANGUAGE") {
     language = msg.language === "en" ? "en" : "vi";
     await figma.clientStorage.setAsync("exportLanguage", language);
+  } else if (msg.type === "SET_EXCLUDED_PAGES") {
+    const ids = Array.isArray(msg.excludedPageIds) ? msg.excludedPageIds.filter(id => typeof id === "string") : [];
+    figma.root.setPluginData(EXCLUDED_PAGES_KEY, JSON.stringify(ids));
+    sendStatus();
   } else if (msg.type === "SECTION_CONFLICT_RESULT") {
     if (sectionDecision && msg.runId === activeRunId) {
       const decide = sectionDecision;
@@ -1813,12 +1915,14 @@ figma.ui.onmessage = async (msg) => {
     const platform = msg.platform ?? "web";
     if (!["web", "android", "ios", "mobile", "all"].includes(platform)) throw new Error("Invalid export platform.");
     exportProfile.platform = platform;
+    exportProfile.zip = msg.zip === true;
     forceExport = !!msg.force;
     const scope = msg.scope || "current_page";
     const scale = msg.scale || 2;
 
     figma.notify(localized(`Bắt đầu export ${platform}…`, `Starting ${platform} export…`));
 
+    exportProfile.canvasOrder = new Map();
     if (scope === 'target') {
       if (!msg.target || (figma.fileKey ? msg.target.fileKey !== figma.fileKey : !msg.allowPairedFile)) throw new Error('Target file differs from the paired Figma document.');
       if (!figma.fileKey) sendUI({type:'PROGRESS_UPDATE',message:'File key unavailable: exporting from the explicitly confirmed paired file.'});
@@ -1847,40 +1951,48 @@ figma.ui.onmessage = async (msg) => {
         type: "PROGRESS_UPDATE",
         message: `🚀 Đang quét toàn bộ Page '${page.name}'...`
       });
-      for (const item of page.children) {
-        if (item.type === "SECTION" || item.type === "FRAME" || item.type === "COMPONENT" || item.type === "INSTANCE" || item.type === "COMPONENT_SET") {
-          await processNode(item, [page.name], scale);
-        }
-      }
+      await processNode(page, [], scale);
     } else if (scope === "all_pages") {
       sendUI({
         type: "PROGRESS_UPDATE",
         message: `📥 Đang tải tất cả các pages trong document...`
       });
       await figma.loadAllPagesAsync();
+      const excludedPages = new Set(Array.isArray(msg.excludedPageIds) ? msg.excludedPageIds : getExcludedPageIds());
 
       for (const page of figma.root.children) {
-        if (page.name.toUpperCase().includes("TRASH") || page.name === "---" || page.children.length === 0) {
+        if (excludedPages.has(page.id) || isSeparatorPageName(page.name) || page.children.length === 0) {
           continue;
         }
         sendUI({
           type: "PROGRESS_UPDATE",
           message: `📁 Đang xử lý Page: ${page.name}...`
         });
-        for (const item of page.children) {
-          if (item.type === "SECTION" || item.type === "FRAME" || item.type === "COMPONENT" || item.type === "INSTANCE" || item.type === "COMPONENT_SET") {
-            await processNode(item, [page.name], scale);
-          }
-        }
+        await processNode(page, [], scale);
       }
     }
 
+    let inventory;
+    if (scope === "all_pages" && !exportProfile.zip && !exportProfile.incompleteCanvas) {
+      const excluded = new Set(Array.isArray(msg.excludedPageIds) ? msg.excludedPageIds : getExcludedPageIds());
+      if (figma.root.children.some(page => !excluded.has(page.id) && !isSeparatorPageName(page.name))) {
+        const liveIds = [];
+        const stack = [...figma.root.children];
+        while (stack.length) {
+          const item = stack.pop();
+          liveIds.push(item.id);
+          if ("children" in item) for (const child of item.children) stack.push(child);
+        }
+        inventory = { documentId: exportIdentity(figma.root).document.id, liveIds };
+      }
+    }
+    delete exportProfile.canvasOrder;
     delete exportProfile.componentMetadataCache;
     delete exportProfile.circleSvgCache;
     delete exportProfile.imageContext;
     delete exportProfile.boundIconState;
     exportProfile.totalMs = Date.now() - startedAt;
-    sendUI({ type: "EXPORT_FINISHED", profile:exportProfile });
+    sendUI({ type: "EXPORT_FINISHED", profile:exportProfile, inventory });
     figma.notify(localized("🎉 Đã hoàn tất xuất toàn bộ screens, assets (SVG/PNG) và specs chuẩn xác 100%!","\ud83c\udf89 Export completed."));
     } catch (error) {
       sendUI({ type: "EXPORT_ERROR", message: error.message, profile:exportProfile });

@@ -314,15 +314,18 @@ export function createBrowseServer({
   modeLabel = 'SSH MCP',
   targetLabel = '',
   browseToken = randomBytes(24).toString('base64url'),
-  uiHtml = readFileSync(UI_HTML_PATH, 'utf8')
+  dev = false,
+  uiHtml = dev ? null : readFileSync(UI_HTML_PATH, 'utf8')
 }) {
   const boundsCache = new Map();
-  const renderedHtml = uiHtml
+  const renderHtml = html => html
     .replace('__BROWSE_CONFIG_JSON__', () => JSON.stringify({
       token: browseToken,
       mode: modeLabel,
       target: targetLabel
     }).replace(/</g, '\\u003c'));
+
+  const renderedHtml = dev ? null : renderHtml(uiHtml);
 
   const server = createServer(async (req, res) => {
     const sendJson = (status, value) => {
@@ -341,13 +344,18 @@ export function createBrowseServer({
 
     const reqUrl = new URL(req.url, `http://${host}`);
     if (reqUrl.pathname === '/') {
+      let html = renderedHtml;
+      if (dev) {
+        try { html = renderHtml(readFileSync(UI_HTML_PATH, 'utf8')); }
+        catch { return sendJson(500, { error: 'Could not read browse-ui.html. Save the file and reload.' }); }
+      }
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer'
       });
-      res.end(renderedHtml);
+      res.end(html);
       return;
     }
 
@@ -398,6 +406,26 @@ export function createBrowseServer({
         const cacheKey = `${project || ''}:${document || ''}:${parsed.metadata.path || pathOrId}`;
         boundsCache.set(cacheKey, extractFrameBounds(parsed));
         return sendJson(200, { ...parsed, flowNotes: notesData });
+      }
+      if (reqUrl.pathname === '/api/canvas/bounds') {
+        const items = [];
+        let offset = 0;
+        try {
+          while (offset !== null) {
+            const page = await callJsonTool(client, 'list_canvas_bounds', {
+              project: q('project'), document: q('document'), scope: q('scope'), offset
+            });
+            items.push(...page.items);
+            if (page.nextOffset !== null && (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset)) {
+              throw new Error('Invalid Canvas bounds pagination');
+            }
+            offset = page.nextOffset;
+          }
+        } catch (error) {
+          if (/Unknown tool: list_canvas_bounds/.test(error.message)) return sendJson(200, { supported: false });
+          throw error;
+        }
+        return sendJson(200, { supported: true, items });
       }
       if (reqUrl.pathname === '/api/frame/bounds') {
         const pathOrId = q('path_or_id');
@@ -503,6 +531,7 @@ export function parseBrowseArgs(args) {
     configPath: null,
     projectFilters: [],
     httpPort: 0,
+    dev: false,
     openBrowser: true
   };
   for (let i = 0; i < args.length; i++) {
@@ -525,7 +554,8 @@ export function parseBrowseArgs(args) {
       if (!Number.isInteger(opts.httpPort) || opts.httpPort < 0 || opts.httpPort > 65535) {
         throw new Error('--http-port must be between 0 and 65535');
       }
-    } else if (arg === '--no-open') opts.openBrowser = false;
+    } else if (arg === '--dev') opts.dev = true;
+    else if (arg === '--no-open') opts.openBrowser = false;
     else throw new Error(`Unknown browse option: ${arg}`);
   }
   return opts;
@@ -590,7 +620,7 @@ export async function runBrowse(args) {
   // Verify connectivity before opening the browser so auth errors surface clearly in terminal.
   await callJsonTool(client, 'list_projects', {});
 
-  const server = createBrowseServer({ client, modeLabel, targetLabel });
+  const server = createBrowseServer({ client, modeLabel, targetLabel, dev: opts.dev });
   await new Promise((done, reject) => {
     server.once('error', reject);
     server.listen(opts.httpPort, '127.0.0.1', done);
