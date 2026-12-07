@@ -84,7 +84,22 @@ function seedFixture(dir) {
       sampleSnippets: ['<Btn />']
     }
   }));
-  return exportDir;
+  const srsDir = join(dir, 'web-srs');
+  mkdirSync(join(srsDir, 'sections'), { recursive: true });
+  mkdirSync(join(srsDir, 'assets'), { recursive: true });
+  writeFileSync(join(srsDir, 'INDEX.md'), '# Web SRS\n');
+  writeFileSync(join(srsDir, 'sections/01-login.md'), '## Login\n\nRequire SSO.\n\n![Flow](../assets/flow.png)\n');
+  writeFileSync(join(srsDir, 'assets/flow.png'), makeSolidPng(20, 20));
+  writeFileSync(join(srsDir, 'manifest.json'), JSON.stringify({
+    schemaVersion: 1,
+    project: 'web',
+    title: 'Web SRS',
+    version: '1.0',
+    updatedAt: '2026-12-07',
+    commentsCount: 0,
+    sections: [{ index: 1, id: '01-login', title: 'Login', ancestors: [], file: 'sections/01-login.md', headings: ['## Login'], wordCount: 4, summary: 'Require SSO.' }]
+  }));
+  return { exportDir, srsDir };
 }
 
 test('parseFrameMarkdown extracts metadata, spec markdown, and JSON specs', () => {
@@ -116,8 +131,8 @@ test('parseFrameMarkdown extracts metadata, spec markdown, and JSON specs', () =
 
 test('browse server exposes authenticated read-only endpoints and blocks unauthorized/cross-origin requests', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'fhk-browse-'));
-  const exportDir = seedFixture(dir);
-  const client = createInProcessMcpClient({ dirs: [`web=${exportDir}`] });
+  const { exportDir, srsDir } = seedFixture(dir);
+  const client = createInProcessMcpClient({ dirs: [`web=${exportDir}`], srsDirs: [`web=${srsDir}`] });
   const server = createBrowseServer({ client, modeLabel: 'Local', targetLabel: 'web' });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
@@ -184,6 +199,20 @@ test('browse server exposes authenticated read-only endpoints and blocks unautho
 
     const search = await fetch(base + '/api/search?project=web&query=SSO', { headers }).then(r => r.json());
     assert.equal(search.matches.length, 1);
+
+    const srs = await fetch(base + '/api/srs?project=web', { headers }).then(r => r.json());
+    assert.equal(srs.hasSrs, true);
+    assert.equal(srs.sections[0].id, '01-login');
+
+    const srsSec = await fetch(base + '/api/srs/section?project=web&section=01-login', { headers }).then(r => r.json());
+    assert.match(srsSec.content, /Require SSO/);
+
+    const srsAsset = await fetch(base + '/api/srs/asset?project=web&asset=flow.png', { headers });
+    assert.equal(srsAsset.status, 200);
+    assert.equal(srsAsset.headers.get('content-type'), 'image/png');
+
+    const srsSearch = await fetch(base + '/api/srs/search?project=web&query=SSO', { headers }).then(r => r.json());
+    assert.equal(srsSearch.matches.length, 1);
   } finally {
     client.close();
     await new Promise(resolve => server.close(resolve));
@@ -193,7 +222,7 @@ test('browse server exposes authenticated read-only endpoints and blocks unautho
 
 test('browse stdio MCP client communicates with spawned MCP process and detects SSH aliases', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'fhk-browse-stdio-'));
-  const exportDir = seedFixture(dir);
+  const { exportDir } = seedFixture(dir);
   const sshCfg = join(dir, 'ssh_config');
   writeFileSync(sshCfg, 'Host figma-handoff-vps\n  HostName example.com\n');
   assert.equal(hasSshAlias('figma-handoff-vps', sshCfg), true);

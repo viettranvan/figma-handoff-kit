@@ -9,8 +9,10 @@ const DEFAULT_MAX_IMAGE_BYTES = 3_500_000;
 const DEFAULT_PREVIEW_MAX_DIM = 1600;
 const DEFAULT_PREVIEW_QUALITY = 82;
 const DEFAULT_MAX_SPEC_CHARS = 45_000;
+const DEFAULT_MAX_SRS_CHARS = 60_000;
 const DEFAULT_DESIGN_SYSTEM_LIMIT = 100;
 const DEFAULT_TREE_LIMIT = 200;
+const DEFAULT_SRS_LIMIT = 200;
 const DEFAULT_SEARCH_LIMIT = 25;
 const ASSET_MIME_TYPES = {
   '.svg': 'image/svg+xml',
@@ -82,7 +84,16 @@ function parseDirSpec(spec) {
   return { name: null, dir: spec.trim() };
 }
 
-function buildProjectEntry({ name, dir, id }) {
+function resolveSrsDir(srsDir) {
+  if (!srsDir) return null;
+  const resolved = resolve(srsDir);
+  if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+    throw new Error(`SRS directory does not exist: ${resolved}`);
+  }
+  return realpathSync(resolved);
+}
+
+function buildProjectEntry({ name, dir, id, srsDir = null }) {
   const resolved = resolve(dir);
   if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
     throw new Error(`Export directory does not exist: ${resolved}`);
@@ -94,7 +105,8 @@ function buildProjectEntry({ name, dir, id }) {
   return {
     id: id || manifest?.projectId || hash(realDir).slice(0, 12),
     name: resolvedName,
-    dir: realDir
+    dir: realDir,
+    srsDir: resolveSrsDir(srsDir)
   };
 }
 
@@ -110,17 +122,20 @@ function loadProjectsFromConfig(configPath) {
       list.push(buildProjectEntry({
         name: item.name,
         id: item.id || item.projectId,
-        dir: resolve(baseDir, item.dir)
+        dir: resolve(baseDir, item.dir),
+        ...(typeof item.srsDir === 'string' && item.srsDir.trim() ? { srsDir: resolve(baseDir, item.srsDir) } : {})
       }));
     }
   } else if (raw.projects && typeof raw.projects === 'object') {
     for (const [name, value] of Object.entries(raw.projects)) {
       const dir = typeof value === 'string' ? value : value?.dir;
+      const srsDir = typeof value === 'object' ? value?.srsDir : undefined;
       if (typeof dir !== 'string') throw new Error(`Invalid project entry "${name}" in config`);
       list.push(buildProjectEntry({
         name,
         id: typeof value === 'object' ? (value.id || value.projectId) : undefined,
-        dir: resolve(baseDir, dir)
+        dir: resolve(baseDir, dir),
+        ...(typeof srsDir === 'string' && srsDir.trim() ? { srsDir: resolve(baseDir, srsDir) } : {})
       }));
     }
   } else {
@@ -129,7 +144,7 @@ function loadProjectsFromConfig(configPath) {
   return list;
 }
 
-export function loadMcpProjects({ dirs = [], configPath = null, projectFilters = [], registryProjects = null } = {}) {
+export function loadMcpProjects({ dirs = [], srsDirs = [], configPath = null, projectFilters = [], registryProjects = null } = {}) {
   let entries = [];
   if (configPath) entries.push(...loadProjectsFromConfig(configPath));
   for (const spec of dirs) {
@@ -169,6 +184,23 @@ export function loadMcpProjects({ dirs = [], configPath = null, projectFilters =
       entry.name = candidate;
     }
     usedNames.add(entry.name);
+  }
+
+  for (const spec of srsDirs) {
+    const parsed = parseDirSpec(spec);
+    if (!parsed.dir) throw new Error(`Invalid --srs-dir specification: ${spec}`);
+    const resolvedSrs = resolveSrsDir(parsed.dir);
+    if (parsed.name) {
+      const target = unique.find(p => p.name === parsed.name || p.id === parsed.name || p.name.toLowerCase() === parsed.name.toLowerCase());
+      if (!target) {
+        throw new Error(`Project "${parsed.name}" for --srs-dir not found. Available: ${unique.map(p => p.name).join(', ') || 'none'}`);
+      }
+      target.srsDir = resolvedSrs;
+    } else if (unique.length === 1) {
+      unique[0].srsDir = resolvedSrs;
+    } else {
+      throw new Error('Multiple projects loaded; specify label with --srs-dir <project>=<path>.');
+    }
   }
 
   if (projectFilters.length) {
@@ -417,6 +449,55 @@ export function createMcpStore({
     };
   }
 
+  function loadSrsIndex(project) {
+    if (!project.srsDir || !existsSync(project.srsDir)) return null;
+    const manifestPath = safePath(project.srsDir, 'manifest.json');
+    const manifest = readJsonSafe(manifestPath, null);
+    const hasIndex = existsSync(safePath(project.srsDir, 'INDEX.md'));
+    const hasComments = existsSync(safePath(project.srsDir, 'COMMENTS.md'));
+    if (manifest && Array.isArray(manifest.sections)) {
+      return {
+        title: manifest.title || `${project.name} SRS`,
+        version: manifest.version || 'unknown',
+        updatedAt: manifest.updatedAt || 'unknown',
+        sourceType: manifest.sourceType || null,
+        hasIndex,
+        hasComments,
+        commentsCount: manifest.commentsCount ?? 0,
+        sections: manifest.sections
+      };
+    }
+    const sectionsDir = safePath(project.srsDir, 'sections');
+    const sections = [];
+    if (existsSync(sectionsDir) && statSync(sectionsDir).isDirectory()) {
+      const mdFiles = readdirSync(sectionsDir).filter(f => f.endsWith('.md')).sort();
+      mdFiles.forEach((f, idx) => {
+        const text = readFileSync(safePath(project.srsDir, `sections/${f}`), 'utf8');
+        const headingMatch = /^#{1,6}\s+(.+)$/m.exec(text);
+        sections.push({
+          index: idx + 1,
+          id: f.slice(0, -3),
+          title: headingMatch ? headingMatch[1].replace(/[*_`]+/g, '').trim() : f.slice(0, -3),
+          ancestors: [],
+          file: `sections/${f}`,
+          headings: [],
+          wordCount: text.split(/\s+/).filter(Boolean).length,
+          summary: ''
+        });
+      });
+    }
+    return {
+      title: `${project.name} SRS`,
+      version: 'unknown',
+      updatedAt: 'unknown',
+      sourceType: null,
+      hasIndex,
+      hasComments,
+      commentsCount: 0,
+      sections
+    };
+  }
+
   function listProjects() {
     return projects.map(project => {
       let documents = [];
@@ -426,13 +507,27 @@ export function createMcpStore({
         documents = idx.documents;
         totalNodes = idx.allNodes.length;
       } catch { /* manifest optional in list_projects */ }
+      let srs = null;
+      try {
+        srs = loadSrsIndex(project);
+      } catch { /* ignore unreadable SRS metadata in list_projects */ }
       return {
         name: project.name,
         id: project.id,
         documents,
         totalNodes,
         hasDesignSystemCatalog: existsSync(join(project.dir, 'DESIGN_SYSTEM_CATALOG.json')),
-        hasFontsSetup: existsSync(join(project.dir, 'FONTS_SETUP.md'))
+        hasFontsSetup: existsSync(join(project.dir, 'FONTS_SETUP.md')),
+        hasSrs: Boolean(srs),
+        ...(srs ? {
+          srs: {
+            title: srs.title,
+            version: srs.version,
+            updatedAt: srs.updatedAt,
+            sectionCount: srs.sections.length,
+            hasComments: srs.hasComments
+          }
+        } : {})
       };
     });
   }
@@ -1094,6 +1189,248 @@ export function createMcpStore({
     };
   }
 
+  function listSrs({ project: projectQuery, query, limit = DEFAULT_SRS_LIMIT, offset = 0 } = {}) {
+    const project = resolveProject(projectQuery);
+    const srs = loadSrsIndex(project);
+    if (!srs) {
+      return {
+        project: project.name,
+        hasSrs: false,
+        sections: []
+      };
+    }
+
+    let filtered = srs.sections;
+    if (query && String(query).trim()) {
+      const q = String(query).trim().toLowerCase();
+      filtered = filtered.filter(sec =>
+        String(sec.id || '').toLowerCase().includes(q)
+        || String(sec.title || '').toLowerCase().includes(q)
+        || String(sec.summary || '').toLowerCase().includes(q)
+        || (Array.isArray(sec.ancestors) && sec.ancestors.some(a => String(a).toLowerCase().includes(q)))
+        || (Array.isArray(sec.headings) && sec.headings.some(h => String(h).toLowerCase().includes(q)))
+      );
+    }
+
+    const start = Math.max(0, Number(offset) || 0);
+    const cap = Math.max(1, Math.min(500, Number(limit) || DEFAULT_SRS_LIMIT));
+    const sliced = filtered.slice(start, start + cap).map(sec => ({
+      index: sec.index,
+      id: sec.id,
+      title: sec.title,
+      ancestors: sec.ancestors || [],
+      file: sec.file,
+      headings: sec.headings || [],
+      wordCount: sec.wordCount ?? 0,
+      summary: sec.summary || ''
+    }));
+
+    return {
+      project: project.name,
+      hasSrs: true,
+      title: srs.title,
+      version: srs.version,
+      updatedAt: srs.updatedAt,
+      sourceType: srs.sourceType,
+      hasIndex: srs.hasIndex,
+      hasComments: srs.hasComments,
+      commentsCount: srs.commentsCount,
+      totalSections: srs.sections.length,
+      totalMatched: filtered.length,
+      offset: start,
+      returned: sliced.length,
+      truncated: start + sliced.length < filtered.length,
+      sections: sliced
+    };
+  }
+
+  function extractSrsAssetRefs(markdown) {
+    const refs = new Set();
+    const mdRe = /!\[[^\]]*\]\((?:\.\.\/)?assets\/([^)\s]+)\)/g;
+    const htmlRe = /<img\b[^>]*\bsrc=["'](?:\.\.\/)?assets\/([^"']+)["'][^>]*>/gi;
+    let m;
+    while ((m = mdRe.exec(markdown)) !== null) refs.add(m[1]);
+    while ((m = htmlRe.exec(markdown)) !== null) refs.add(m[1]);
+    return [...refs];
+  }
+
+  function getSrsSection({ project: projectQuery, section, max_chars = DEFAULT_MAX_SRS_CHARS } = {}) {
+    const project = resolveProject(projectQuery);
+    const srs = loadSrsIndex(project);
+    if (!srs) throw new Error(`No SRS directory configured for project "${project.name}".`);
+    const rawTarget = String(section || '').trim();
+    if (!rawTarget) throw new Error('section is required (e.g. "INDEX.md", "COMMENTS.md", section id, or number).');
+
+    const normalized = rawTarget.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    let relFile = null;
+    let meta = null;
+
+    if (normalized.toLowerCase() === 'index' || normalized.toLowerCase() === 'index.md') {
+      relFile = 'INDEX.md';
+      meta = { id: 'INDEX', title: `${srs.title} — Index`, ancestors: [], file: 'INDEX.md' };
+    } else if (normalized.toLowerCase() === 'comments' || normalized.toLowerCase() === 'comments.md') {
+      relFile = 'COMMENTS.md';
+      meta = { id: 'COMMENTS', title: `${srs.title} — Review Comments`, ancestors: [], file: 'COMMENTS.md' };
+    } else {
+      const exact = srs.sections.find(s =>
+        s.id === normalized
+        || s.file === normalized
+        || String(s.index) === normalized
+        || `${s.id}.md` === normalized
+      );
+      if (exact) {
+        relFile = exact.file;
+        meta = exact;
+      } else {
+        const lower = normalized.toLowerCase();
+        const partial = srs.sections.filter(s =>
+          String(s.id || '').toLowerCase().includes(lower)
+          || String(s.title || '').toLowerCase().includes(lower)
+        );
+        if (partial.length === 1) {
+          relFile = partial[0].file;
+          meta = partial[0];
+        } else if (partial.length > 1) {
+          throw new Error(`Multiple SRS sections match "${rawTarget}": ${partial.slice(0, 5).map(s => s.id).join(', ')}`);
+        } else {
+          throw new Error(`SRS section "${rawTarget}" not found in project "${project.name}".`);
+        }
+      }
+    }
+
+    const absFile = safePath(project.srsDir, relFile);
+    if (!existsSync(absFile)) throw new Error(`SRS file not found on disk: ${relFile}`);
+    const fullText = readFileSync(absFile, 'utf8');
+    const cap = Math.max(500, Math.min(200_000, Number(max_chars) || DEFAULT_MAX_SRS_CHARS));
+    const truncated = fullText.length > cap;
+    const content = truncated ? fullText.slice(0, cap) : fullText;
+    const assets = extractSrsAssetRefs(fullText);
+
+    return {
+      project: project.name,
+      id: meta.id,
+      title: meta.title,
+      ancestors: meta.ancestors || [],
+      file: relFile,
+      version: srs.version,
+      updatedAt: srs.updatedAt,
+      wordCount: meta.wordCount ?? fullText.split(/\s+/).filter(Boolean).length,
+      truncated,
+      originalChars: fullText.length,
+      assets,
+      content
+    };
+  }
+
+  function getSrsAsset({ project: projectQuery, asset, mode = 'auto', include_base64 = false } = {}) {
+    const project = resolveProject(projectQuery);
+    if (!project.srsDir || !existsSync(project.srsDir)) {
+      throw new Error(`No SRS directory configured for project "${project.name}".`);
+    }
+    const raw = String(asset || '').trim().replace(/\\/g, '/');
+    if (!raw) throw new Error('asset filename is required.');
+    const stripped = raw.replace(/^(?:\.\.\/)+/, '').replace(/^assets\//, '');
+    if (!stripped || stripped.includes('/')) {
+      throw new Error('Invalid SRS asset filename.');
+    }
+    const cleanRel = `assets/${stripped}`;
+    const absAssetPath = safePath(project.srsDir, cleanRel);
+    if (!existsSync(absAssetPath) || !statSync(absAssetPath).isFile()) {
+      throw new Error(`SRS asset not found: ${cleanRel}`);
+    }
+
+    const ext = extname(absAssetPath).toLowerCase();
+    const mimeType = ASSET_MIME_TYPES[ext] || 'application/octet-stream';
+    const stat = statSync(absAssetPath);
+    const metadata = {
+      project: project.name,
+      filename: cleanRel,
+      mimeType,
+      sizeBytes: stat.size
+    };
+
+    if (mimeType === 'image/svg+xml') {
+      if (stat.size > maxImageBytes) {
+        throw new Error(`SRS SVG asset "${cleanRel}" exceeds MCP size limit.`);
+      }
+      return { kind: 'svg', metadata, content: readFileSync(absAssetPath, 'utf8') };
+    }
+
+    if (mimeType.startsWith('image/')) {
+      const imageMode = mode === 'auto' ? 'original' : mode;
+      const loaded = loadImageFilePayload({
+        filePath: absAssetPath,
+        label: cleanRel,
+        mimeType,
+        mode: imageMode
+      });
+      return {
+        kind: 'image',
+        metadata: {
+          ...metadata,
+          ...(loaded.meta?.dimensions ? { dimensions: loaded.meta.dimensions } : {}),
+          ...(loaded.image ? { returnedMode: loaded.image.mode, returnedMimeType: loaded.image.mimeType, returnedSizeBytes: loaded.image.sizeBytes } : {}),
+          ...(loaded.warning ? { warning: loaded.warning } : {}),
+          ...(include_base64 && loaded.image?.mode === 'original' ? { base64: loaded.image.data } : {})
+        },
+        image: loaded.image
+      };
+    }
+
+    throw new Error(`Unsupported SRS asset type: ${ext}`);
+  }
+
+  function searchSrs({ project: projectQuery, query, limit = DEFAULT_SEARCH_LIMIT } = {}) {
+    const project = resolveProject(projectQuery);
+    const srs = loadSrsIndex(project);
+    if (!srs) throw new Error(`No SRS directory configured for project "${project.name}".`);
+    const rawQuery = String(query || '').trim();
+    if (!rawQuery) throw new Error('query is required');
+    const qLower = rawQuery.toLowerCase();
+    const cap = Math.max(1, Math.min(100, Number(limit) || DEFAULT_SEARCH_LIMIT));
+
+    const targets = [
+      ...(srs.hasComments ? [{ id: 'COMMENTS', title: 'Review Comments', file: 'COMMENTS.md', ancestors: [] }] : []),
+      ...srs.sections,
+      ...(srs.hasIndex ? [{ id: 'INDEX', title: 'Index', file: 'INDEX.md', ancestors: [] }] : [])
+    ];
+
+    const matches = [];
+    for (const sec of targets) {
+      if (matches.length >= cap) break;
+      let absFile;
+      try {
+        absFile = safePath(project.srsDir, sec.file);
+      } catch { continue; }
+      if (!existsSync(absFile)) continue;
+      const text = readFileSync(absFile, 'utf8');
+      if (!text.toLowerCase().includes(qLower)) continue;
+      const lines = text.split(/\r?\n/);
+      const snippets = [];
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].toLowerCase().includes(qLower)) {
+          snippets.push({ line: i + 1, text: lines[i].trim().slice(0, 240) });
+          if (snippets.length >= 3) break;
+        }
+      }
+      matches.push({
+        id: sec.id,
+        title: sec.title,
+        file: sec.file,
+        ancestors: sec.ancestors || [],
+        snippets
+      });
+    }
+
+    return {
+      project: project.name,
+      query: rawQuery,
+      returned: matches.length,
+      truncated: matches.length >= cap,
+      matches
+    };
+  }
+
   return {
     projects,
     listProjects,
@@ -1103,6 +1440,10 @@ export function createMcpStore({
     getFrame,
     getAsset,
     getDesignSystem,
-    searchSpecs
+    searchSpecs,
+    listSrs,
+    getSrsSection,
+    getSrsAsset,
+    searchSrs
   };
 }

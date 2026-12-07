@@ -198,8 +198,8 @@ export function createSshMcpClient({ sshArgs, command = 'ssh', spawnFn = spawn, 
   return { callTool, close };
 }
 
-export function createInProcessMcpClient({ dirs = [], configPath = null, projectFilters = [] }) {
-  const projects = loadMcpProjects({ dirs, configPath, projectFilters });
+export function createInProcessMcpClient({ dirs = [], srsDirs = [], configPath = null, projectFilters = [] }) {
+  const projects = loadMcpProjects({ dirs, srsDirs, configPath, projectFilters });
   const store = createMcpStore({ projects });
   const { handleMessage } = createMcpHandler(store, { version: 'local' });
   let nextId = 1;
@@ -509,6 +509,83 @@ export function createBrowseServer({
           limit
         }));
       }
+      if (reqUrl.pathname === '/api/srs') {
+        const project = q('project');
+        const query = q('query');
+        const limit = q('limit') ? Number(q('limit')) : 500;
+        const offset = q('offset') ? Number(q('offset')) : 0;
+        try {
+          return sendJson(200, await callJsonTool(client, 'list_srs', {
+            ...(project ? { project } : {}),
+            ...(query ? { query } : {}),
+            ...(Number.isFinite(limit) ? { limit } : {}),
+            ...(Number.isFinite(offset) ? { offset } : {})
+          }));
+        } catch (error) {
+          if (/Unknown tool: list_srs/.test(error.message)) {
+            return sendJson(200, { supported: false, hasSrs: false, sections: [] });
+          }
+          throw error;
+        }
+      }
+      if (reqUrl.pathname === '/api/srs/section') {
+        const section = q('section');
+        if (!section) return sendJson(400, { error: 'section is required' });
+        const project = q('project');
+        const maxChars = q('max_chars') ? Number(q('max_chars')) : undefined;
+        return sendJson(200, await callJsonTool(client, 'get_srs_section', {
+          ...(project ? { project } : {}),
+          section,
+          ...(Number.isFinite(maxChars) ? { max_chars: maxChars } : {})
+        }));
+      }
+      if (reqUrl.pathname === '/api/srs/search') {
+        const query = q('query');
+        if (!query) return sendJson(400, { error: 'query is required' });
+        const project = q('project');
+        const limit = q('limit') ? Number(q('limit')) : 50;
+        return sendJson(200, await callJsonTool(client, 'search_srs', {
+          ...(project ? { project } : {}),
+          query,
+          limit
+        }));
+      }
+      if (reqUrl.pathname === '/api/srs/asset') {
+        const asset = q('asset');
+        if (!asset) return sendJson(400, { error: 'asset is required' });
+        const project = q('project');
+        const mode = q('mode') === 'preview' ? 'preview' : 'auto';
+        const resAsset = await client.callTool('get_srs_asset', {
+          ...(project ? { project } : {}),
+          asset,
+          mode
+        });
+        const img = resAsset?.content?.find(c => c.type === 'image');
+        if (img?.data) {
+          const bytes = Buffer.from(img.data, 'base64');
+          res.writeHead(200, {
+            'Content-Type': img.mimeType || 'image/png',
+            'Content-Length': bytes.length,
+            'Cache-Control': 'private, max-age=300',
+            'X-Content-Type-Options': 'nosniff'
+          });
+          res.end(bytes);
+          return;
+        }
+        const svgContent = resAsset?.content?.[1]?.text;
+        if (typeof svgContent === 'string') {
+          const bytes = Buffer.from(svgContent, 'utf8');
+          res.writeHead(200, {
+            'Content-Type': 'image/svg+xml; charset=utf-8',
+            'Content-Length': bytes.length,
+            'Cache-Control': 'private, max-age=300',
+            'X-Content-Type-Options': 'nosniff'
+          });
+          res.end(bytes);
+          return;
+        }
+        return sendJson(404, { error: 'SRS asset unavailable' });
+      }
       return sendJson(404, { error: 'Not found' });
     } catch (error) {
       return sendJson(400, { error: error.message });
@@ -528,6 +605,7 @@ export function parseBrowseArgs(args) {
     key: undefined,
     local: false,
     dirs: [],
+    srsDirs: [],
     configPath: null,
     projectFilters: [],
     httpPort: 0,
@@ -547,6 +625,7 @@ export function parseBrowseArgs(args) {
     else if (arg === '--key') opts.key = resolve(nextValue());
     else if (arg === '--local') opts.local = true;
     else if (arg === '--dir') opts.dirs.push(nextValue());
+    else if (arg === '--srs-dir') opts.srsDirs.push(nextValue());
     else if (arg === '--config') opts.configPath = nextValue();
     else if (arg === '--project') opts.projectFilters.push(nextValue());
     else if (arg === '--http-port') {

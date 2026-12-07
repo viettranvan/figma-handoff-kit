@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.12
+
+- Add `srsDir` project config and `--srs-dir` CLI support across `figma-handoff mcp` and `figma-handoff browse` (`bin/mcp-store.js`, `bin/mcp.js`, `bin/browse.js`, `bin/help.js`), exposing `hasSrs` and `srs` metadata in `list_projects`.
+- Add 4 read-only SRS MCP tools: `list_srs`, `get_srs_section`, `get_srs_asset`, and `search_srs` to browse normalized SRS sections, `INDEX.md`, `COMMENTS.md`, full-text search matches, and embedded `assets/` diagrams.
+- Add authenticated `/api/srs`, `/api/srs/section`, `/api/srs/search`, and `/api/srs/asset` endpoints plus the **SRS** tab in `figma-handoff browse` (`bin/browse-ui.html`) with rendered/raw Markdown, sanitized HTML tables, authenticated diagram hydration with lightbox zoom, `COMMENTS.md` access, and **Copy AI Prompt**.
+
 ## 0.2.11
 
 - Support multi-device SSH reader entries (`<member>/<device>`, e.g. `alice/laptop`, `alice/vps`) alongside legacy single-device names in `bin/readers.js`, with member-wide or per-device `set-scope` and `revoke`.

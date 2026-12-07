@@ -395,8 +395,9 @@ test('MCP JSON-RPC handler and CLI stdio process work end-to-end without polluti
     assert.equal(stderr, '');
     assert.equal(lines.length, 4);
     assert.equal(lines[0].result.protocolVersion, '2025-03-26');
-    assert.equal(lines[1].result.tools.length, 8);
+    assert.equal(lines[1].result.tools.length, 12);
     assert.ok(lines[1].result.tools.some(t => t.name === 'get_asset'));
+    assert.ok(lines[1].result.tools.some(t => t.name === 'list_srs'));
     assert.equal(JSON.parse(lines[2].result.content[0].text)[0].name, 'sap');
 
     const frameContent = lines[3].result.content;
@@ -571,6 +572,80 @@ test('MCP get_asset lists manifest, returns SVG text and raster images, and enfo
     assert.equal(rpcPng.result.content.length, 2);
     assert.equal(rpcPng.result.content[1].type, 'image');
     assert.equal(rpcPng.result.content[1].mimeType, 'image/png');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('MCP srsDir supports list_srs, get_srs_section, get_srs_asset, and search_srs safely', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fhk-mcp-srs-'));
+  try {
+    const sapOut = join(root, 'sap-export');
+    const sapSrs = join(root, 'sap-srs');
+    mkdirSync(sapOut, { recursive: true });
+    mkdirSync(join(sapSrs, 'sections'), { recursive: true });
+    mkdirSync(join(sapSrs, 'assets'), { recursive: true });
+    writeFileSync(join(sapOut, 'export-manifest.json'), JSON.stringify({ version: 1, projectId: 'sap-id', documents: {} }));
+    writeFileSync(join(sapSrs, 'INDEX.md'), '# SAP SRS\n\n- [01-auth](sections/01-auth.md)\n');
+    writeFileSync(join(sapSrs, 'COMMENTS.md'), '# Comments\n\n### Comment #0 — BA\nUse MFA redirect.\n');
+    writeFileSync(join(sapSrs, 'sections/01-auth.md'), '> **Parent section:** Overview\n\n## 1. Auth Flow\n\nRequire ADFS SSO.\n\n![Flow](../assets/flow.png)\n');
+    writeFileSync(join(sapSrs, 'assets/flow.png'), makeSolidPng(32, 32));
+    writeFileSync(join(sapSrs, 'manifest.json'), JSON.stringify({
+      schemaVersion: 1,
+      project: 'sap',
+      title: 'SAP SRS',
+      version: '1.2',
+      updatedAt: '2026-12-07',
+      sourceType: 'single-docx',
+      commentsCount: 1,
+      sections: [
+        {
+          index: 1,
+          id: '01-auth',
+          title: '1. Auth Flow',
+          ancestors: ['Overview'],
+          file: 'sections/01-auth.md',
+          headings: ['## 1. Auth Flow'],
+          wordCount: 8,
+          summary: 'Require ADFS SSO.'
+        }
+      ]
+    }));
+
+    const configPath = join(root, 'mcp.json');
+    writeFileSync(configPath, JSON.stringify({
+      projects: [{ name: 'sap', dir: './sap-export', srsDir: './sap-srs' }]
+    }));
+
+    const projects = loadMcpProjects({ configPath });
+    const store = createMcpStore({ projects, cacheDir: join(root, 'cache') });
+
+    const listedProjects = store.listProjects();
+    assert.equal(listedProjects[0].hasSrs, true);
+    assert.equal(listedProjects[0].srs.version, '1.2');
+    assert.equal(listedProjects[0].srs.sectionCount, 1);
+
+    const srsList = store.listSrs({ project: 'sap' });
+    assert.equal(srsList.hasSrs, true);
+    assert.equal(srsList.hasComments, true);
+    assert.equal(srsList.sections[0].id, '01-auth');
+
+    const secByNum = store.getSrsSection({ project: 'sap', section: '1' });
+    assert.match(secByNum.content, /Require ADFS SSO/);
+    assert.deepEqual(secByNum.assets, ['flow.png']);
+
+    const secComments = store.getSrsSection({ project: 'sap', section: 'COMMENTS.md' });
+    assert.match(secComments.content, /Use MFA redirect/);
+
+    const asset = store.getSrsAsset({ project: 'sap', asset: '../assets/flow.png' });
+    assert.equal(asset.kind, 'image');
+    assert.equal(asset.image.mimeType, 'image/png');
+
+    assert.throws(() => store.getSrsAsset({ project: 'sap', asset: '../manifest.json' }), /Invalid SRS asset|not found/);
+
+    const search = store.searchSrs({ project: 'sap', query: 'ADFS' });
+    assert.equal(search.matches.length, 1);
+    assert.equal(search.matches[0].id, '01-auth');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
