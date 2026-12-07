@@ -7,9 +7,11 @@
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #f8fafc;
+      --bg: #f1f5f9;
       --surface: #ffffff;
-      --surface-2: #f1f5f9;
+      --surface-2: #e2e8f0;
+      --reader-surface: #ffffff;
+      --reader-border: #cbd5e1;
       --border: #e2e8f0;
       --text: #0f172a;
       --muted: #64748b;
@@ -20,14 +22,17 @@
       --note-border: #fde047;
       --code-bg: #f1f5f9;
       --shadow: 0 1px 3px rgba(15, 23, 42, .08);
+      --shadow-reader: 0 4px 18px rgba(15, 23, 42, .07);
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
     @media (prefers-color-scheme: dark) {
       :root {
         --bg: #0b1120;
-        --surface: #111827;
+        --surface: #101726;
         --surface-2: #1e293b;
+        --reader-surface: #162033;
+        --reader-border: #2c3b55;
         --border: #263245;
         --text: #f1f5f9;
         --muted: #94a3b8;
@@ -38,6 +43,7 @@
         --note-border: #854d0e;
         --code-bg: #0f172a;
         --shadow: 0 1px 3px rgba(0, 0, 0, .4);
+        --shadow-reader: 0 8px 28px rgba(0, 0, 0, .38);
       }
     }
     * { box-sizing: border-box; }
@@ -58,6 +64,7 @@
     }
     button { cursor: pointer; background: var(--surface-2); font-weight: 500; }
     button:hover { border-color: var(--accent); }
+    button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
     button.primary:hover { opacity: .92; }
     button.active { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
@@ -69,14 +76,61 @@
     #canvas-background[aria-pressed="true"] .sun { display: none; }
     .topbar-right { margin-left: auto; display: flex; gap: 6px; align-items: center; }
 
-    .workspace { display: grid; grid-template-columns: 340px minmax(0, 1fr); min-height: 0; }
+    .workspace {
+      display: grid; grid-template-columns: 340px minmax(0, 1fr); min-height: 0;
+      transition: grid-template-columns .18s ease;
+    }
+    .workspace.sidebar-collapsed { grid-template-columns: 68px minmax(0, 1fr); }
     aside.sidebar {
-      display: flex; flex-direction: column; min-height: 0;
-      background: var(--surface); border-right: 1px solid var(--border);
+      position: relative; display: flex; flex-direction: column; min-height: 0;
+      background: var(--surface); border-right: 1px solid var(--border); overflow: visible;
+    }
+    .sidebar-edge-toggle, .panel-edge-toggle {
+      position: absolute; top: 10px; z-index: 25;
+      width: 32px; height: 36px; padding: 0;
+      display: inline-grid; place-items: center;
+      border-radius: 9px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--muted);
+      box-shadow: var(--shadow);
+    }
+    .sidebar-edge-toggle { right: -16px; }
+    .panel-edge-toggle { left: -16px; }
+    .sidebar-edge-toggle:hover, .panel-edge-toggle:hover { color: var(--text); border-color: var(--accent); background: var(--surface); }
+    .sidebar-edge-toggle svg, .panel-edge-toggle svg { width: 19px; height: 19px; display: block; transition: transform .16s ease; }
+    .workspace.sidebar-collapsed .sidebar-edge-toggle svg,
+    .ds-grid.ds-nav-collapsed .panel-edge-toggle svg { transform: rotate(180deg); }
+    .workspace.sidebar-collapsed .sidebar-toolbar,
+    .workspace.sidebar-collapsed .tree-scroll { display: none; }
+    .sidebar-rail {
+      display: none; flex: 1; flex-direction: column; align-items: stretch; gap: 4px;
+      padding: 10px 4px; overflow-y: auto; overflow-x: hidden;
+    }
+    .workspace.sidebar-collapsed .sidebar-rail { display: flex; }
+    .rail-btn {
+      width: 100%; min-height: 44px; padding: 6px 3px; flex-shrink: 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+      border-radius: 8px; border: 1px solid transparent;
+      background: transparent; color: var(--muted);
+    }
+    .rail-btn:hover { background: var(--surface-2); color: var(--text); border-color: transparent; }
+    .rail-btn.active { background: var(--accent-soft); color: var(--accent-text); border-color: transparent; }
+    .rail-btn svg { width: 17px; height: 17px; display: block; flex-shrink: 0; }
+    .rail-label {
+      font-size: 10px; font-weight: 600; line-height: 1.15; text-align: center; width: 100%;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      overflow: hidden; word-break: break-word;
+    }
+    .rail-divider { width: 32px; height: 1px; background: var(--border); margin: 3px auto; flex-shrink: 0; }
+    .rail-tooltip {
+      position: fixed; z-index: 60; pointer-events: none;
+      padding: 5px 10px; border-radius: 7px;
+      background: #0f172a; color: #f8fafc; border: 1px solid rgba(148, 163, 184, .28);
+      font-size: 12px; font-weight: 500; box-shadow: 0 6px 18px rgba(0, 0, 0, .28);
+      white-space: nowrap; max-width: 300px; overflow: hidden; text-overflow: ellipsis;
     }
     .sidebar-toolbar {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted);
+      padding: 8px 26px 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted);
     }
     .tree-scroll { flex: 1; overflow: auto; padding: 8px; }
     .doc-group { margin-bottom: 12px; }
@@ -93,9 +147,12 @@
     .tree-node:hover { background: var(--surface-2); border-color: transparent; }
     .tree-node.selected { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
     .tree-toggle {
-      width: 18px; height: 18px; display: inline-grid; place-items: center;
-      font-size: 10px; color: var(--muted); flex-shrink: 0; border-radius: 4px;
+      width: 22px; height: 22px; display: inline-grid; place-items: center;
+      color: var(--muted); flex-shrink: 0; border-radius: 5px;
     }
+    .tree-toggle svg { width: 14px; height: 14px; display: block; transition: transform .12s ease; }
+    .tree-toggle.open svg { transform: rotate(90deg); }
+    .tree-toggle .tree-dot { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: .5; }
     .tree-toggle:hover { background: var(--border); }
     .node-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .node-badges { display: inline-flex; gap: 4px; font-size: 11px; color: var(--muted); flex-shrink: 0; }
@@ -150,7 +207,8 @@
       background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
       padding: 16px; box-shadow: var(--shadow);
     }
-    .markdown { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+    .markdown { font-size: 14px; line-height: 1.6; overflow-wrap: break-word; word-break: normal; }
+    .markdown a, .markdown code { overflow-wrap: anywhere; }
     .markdown h1, .markdown h2, .markdown h3 { margin: 16px 0 8px; line-height: 1.3; }
     .markdown h1 { font-size: 18px; }
     .markdown h2 { font-size: 16px; }
@@ -164,11 +222,22 @@
       padding: 1px 5px; border-radius: 4px;
     }
     .markdown pre code { background: transparent; padding: 0; }
-    .markdown table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 13px; }
-    .markdown th, .markdown td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; }
-    .markdown th { background: var(--surface-2); }
-    .markdown-table-scroll { max-width: 100%; overflow-x: auto; }
+    .markdown-table-scroll {
+      width: 100%; max-width: 100%; overflow-x: auto;
+      border: 1px solid var(--border); border-radius: 8px; margin: 12px 0;
+    }
     .markdown-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .markdown table { border-collapse: collapse; width: 100%; margin: 0; font-size: 13px; line-height: 1.55; }
+    .markdown-table-scroll > table { border-style: hidden; }
+    .markdown th, .markdown td {
+      border: 1px solid var(--border); padding: 8px 12px; text-align: left;
+      vertical-align: top; word-break: normal; overflow-wrap: break-word;
+    }
+    .markdown th { background: var(--surface-2); font-weight: 600; white-space: nowrap; }
+    .markdown tbody tr:nth-child(even) td { background: rgba(148, 163, 184, 0.04); }
+    .markdown table:not(.component-usage-table):not(.asset-usage-table) td { min-width: 104px; }
+    .markdown table:not(.component-usage-table):not(.asset-usage-table) td.srs-code-cell { white-space: nowrap; min-width: auto; }
+    .markdown table:not(.component-usage-table):not(.asset-usage-table) td.srs-prose-cell { min-width: 320px; }
     .markdown .component-usage-table { table-layout: fixed; min-width: 720px; }
     .component-usage-table :is(th, td):nth-child(1) { width: 22%; }
     .component-usage-table :is(th, td):nth-child(2) { width: 94px; text-align: center; }
@@ -186,13 +255,47 @@
     .markdown li { margin-block: 3px; }
     .markdown blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid var(--border); color: var(--muted); }
 
-    .ds-grid { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; }
-    .ds-item {
-      display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; text-align: left;
-      padding: 8px 10px; margin-bottom: 4px; border-radius: 8px; border: 1px solid transparent; background: transparent;
+    main.detail.split-view { display: flex; flex-direction: column; overflow: hidden; }
+    main.detail.split-view .detail-header { flex-shrink: 0; }
+    .ds-grid { display: grid; grid-template-columns: 268px minmax(0, 1fr); gap: 20px; flex: 1; min-height: 0; }
+    .ds-grid.ds-nav-collapsed { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .ds-nav-panel {
+      display: flex; flex-direction: column; overflow: hidden;
+      background: transparent; border: 0; border-right: 1px solid var(--border); border-radius: 0;
+      box-shadow: none; padding: 2px 24px 4px 2px;
     }
-    .ds-item:hover { background: var(--surface-2); }
-    .ds-item.selected { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+    .ds-grid.ds-nav-collapsed > .ds-nav-panel { display: none; }
+    .ds-grid:not(.ds-nav-collapsed) .panel-edge-toggle { left: -36px; }
+    .ds-grid > * { min-width: 0; min-height: 0; }
+    .ds-detail-shell { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .card.ds-detail-panel {
+      flex: 1; min-height: 0; overflow: auto; padding: 24px 28px;
+      background: var(--reader-surface); border-color: var(--reader-border); box-shadow: var(--shadow-reader);
+    }
+    .ds-detail-panel .markdown { font-size: 14.5px; line-height: 1.65; }
+    .ds-item {
+      display: flex; flex-direction: column; align-items: stretch; gap: 2px; width: 100%; flex-shrink: 0; text-align: left;
+      padding: 7px 10px; margin-bottom: 2px; border-radius: 7px; border: 1px solid transparent; border-left: 2px solid transparent;
+      background: transparent; color: var(--text); opacity: .78; font-size: 13px; line-height: 1.35; font-weight: 500;
+    }
+    .ds-item.ds-item-row { flex-direction: row; justify-content: space-between; align-items: center; gap: 8px; }
+    .ds-item:hover { background: var(--surface-2); opacity: 1; border-color: transparent; }
+    .ds-item.selected {
+      background: var(--accent-soft); color: var(--accent-text); opacity: 1; font-weight: 600;
+      border-left-color: var(--accent);
+    }
+    .ds-item-meta {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-family: var(--mono); font-size: 11px; font-weight: 500; color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .ds-item.selected .ds-item-meta { color: var(--accent-text); opacity: .9; }
+    .ds-item-title { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    .ds-item .ds-meta-count {
+      font-size: 11px; font-weight: 500; color: var(--muted);
+      font-variant-numeric: tabular-nums; flex-shrink: 0;
+    }
+    .ds-item.selected .ds-meta-count { color: var(--accent-text); }
     .srs-asset-slot { display: block; margin: 10px 0; }
     .srs-asset-slot img { max-width: 100%; max-height: 520px; border: 1px solid var(--border); border-radius: 8px; cursor: zoom-in; display: block; background: #fff; }
     .srs-section-link { border: 0; padding: 0; background: transparent; color: var(--accent-text); text-decoration: underline; cursor: pointer; font: inherit; }
@@ -305,8 +408,15 @@
 
     @media (max-width: 860px) {
       .workspace { grid-template-columns: 1fr; grid-template-rows: 42vh 1fr; }
+      .workspace.sidebar-collapsed { grid-template-columns: 1fr; grid-template-rows: 62px 1fr; }
       aside.sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
-      .ds-grid { grid-template-columns: 1fr; }
+      .sidebar-edge-toggle { top: auto; bottom: -16px; right: 16px; transform: rotate(90deg); }
+      .workspace.sidebar-collapsed .sidebar-rail { flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 6px 10px; }
+      .workspace.sidebar-collapsed .rail-btn { width: auto; min-width: 64px; max-width: 88px; min-height: 44px; padding: 4px 8px; }
+      .rail-divider { width: 1px; height: 28px; margin: 0 2px; }
+      main.detail.split-view { overflow: auto; }
+      .ds-grid { grid-template-columns: 1fr; flex: none; }
+      .panel-edge-toggle { display: none; }
       .canvas-hint, .canvas-minimap { display: none; }
     }
   </style>
@@ -335,16 +445,20 @@
     </div>
   </header>
 
-  <div class="workspace">
-    <aside class="sidebar">
+  <div id="workspace" class="workspace">
+    <aside id="workspace-sidebar" class="sidebar">
+      <button id="toggle-sidebar" class="sidebar-edge-toggle" type="button" aria-controls="workspace-sidebar" aria-expanded="true" aria-label="Collapse sidebar" data-tooltip="Collapse sidebar ([)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
       <div class="sidebar-toolbar">
         <span id="tree-stats">Loading tree…</span>
         <div>
-          <button id="expand-all" type="button" style="padding:2px 6px;font-size:11px">Expand</button>
-          <button id="collapse-all" type="button" style="padding:2px 6px;font-size:11px">Collapse</button>
+          <button id="expand-all" type="button" title="Expand all tree nodes" style="padding:2px 6px;font-size:11px">Expand</button>
+          <button id="collapse-all" type="button" title="Collapse all tree nodes" style="padding:2px 6px;font-size:11px">Collapse</button>
         </div>
       </div>
       <div id="tree-scroll" class="tree-scroll"></div>
+      <div id="sidebar-rail" class="sidebar-rail" aria-label="Compact tree navigation"></div>
     </aside>
 
     <main id="detail" class="detail">
@@ -359,6 +473,7 @@
     <img id="lightbox-img" alt="Full screenshot">
   </dialog>
   <div id="toast" class="toast" hidden></div>
+  <div id="rail-tooltip" class="rail-tooltip" role="tooltip" hidden></div>
 
   <script>
     const CFG = __BROWSE_CONFIG_JSON__;
@@ -373,6 +488,9 @@
       searchResults: null,
       mainTab: 'screens',
       detailTab: 'spec',
+      sidebarCollapsed: false,
+      dsNavCollapsed: false,
+      srsNavCollapsed: false,
       imageMode: 'preview',
       activeImageUrl: null,
       dsSummary: null,
@@ -424,6 +542,17 @@
         .replace(/&lt;(https?:\/\/[^&\s]+)&gt;/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
     }
 
+    function tableCellClass(rawText, tableClass) {
+      if (tableClass) return '';
+      const plain = String(rawText || '').replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim();
+      if (!plain) return '';
+      if (plain.length <= 24 && /^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:,\s*[A-Za-z0-9][A-Za-z0-9._:/-]*){0,3}$/.test(plain)) {
+        return ' class="srs-code-cell"';
+      }
+      if (plain.length >= 110) return ' class="srs-prose-cell"';
+      return '';
+    }
+
     function sanitizeHtmlTable(rawHtml) {
       const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
       const allowed = new Set(['TABLE', 'COLGROUP', 'COL', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'P', 'BR', 'STRONG', 'EM', 'B', 'I', 'CODE', 'UL', 'OL', 'LI', 'A', 'IMG', 'SPAN']);
@@ -452,6 +581,7 @@
           const rs = Number(node.getAttribute('rowspan'));
           if (Number.isInteger(cs) && cs > 1 && cs <= 20) attrs += ` colspan="${cs}"`;
           if (Number.isInteger(rs) && rs > 1 && rs <= 20) attrs += ` rowspan="${rs}"`;
+          if (tag === 'TD') attrs += tableCellClass(node.textContent || '');
         }
         const inner = Array.from(node.childNodes).map(serialize).join('');
         return `<${lower}${attrs}>${inner}</${lower}>`;
@@ -485,11 +615,12 @@
         }
       };
       let inTable = false;
+      let currentTableClass = '';
       let assetUsage = false;
 
       const closeBlocks = () => {
         closeList();
-        if (inTable) { out.push('</tbody></table></div>'); inTable = false; }
+        if (inTable) { out.push('</tbody></table></div>'); inTable = false; currentTableClass = ''; }
       };
 
       for (let i = 0; i < lines.length; i++) {
@@ -523,6 +654,7 @@
             const componentUsage = isHeader && cells.length === 4 && /^component name$/i.test(cells[0]);
             assetUsage = isHeader && cells.length === 5 && cells.slice(0, 3).join('|') === 'File Name|Format|Dimensions';
             const tableClass = componentUsage ? 'component-usage-table' : assetUsage ? 'asset-usage-table' : '';
+            currentTableClass = tableClass;
             const regionLabel = componentUsage ? 'Reusable components' : 'Exported assets';
             out.push('<div class="markdown-table-scroll"' +
               (tableClass ? ` tabindex="0" role="region" aria-label="${regionLabel}"` : '') +
@@ -530,18 +662,18 @@
             if (isHeader) {
               out.push('<thead><tr>' + cells.map(c => `<th>${formatInline(escapeHtml(c))}</th>`).join('') + '</tr></thead><tbody>');
             } else {
-              out.push('<tbody><tr>' + cells.map(c => `<td>${formatInline(escapeHtml(c))}</td>`).join('') + '</tr>');
+              out.push('<tbody><tr>' + cells.map(c => `<td${tableCellClass(c, currentTableClass)}>${formatInline(escapeHtml(c))}</td>`).join('') + '</tr>');
             }
             inTable = true;
           } else {
             if (assetUsage && cells[2]) {
               cells[2] = cells[2].replace(/(\d+\.\d+)(?=\s*(?:×|x|px))/g, value => String(Math.round(Number(value) * 100) / 100));
             }
-            out.push('<tr>' + cells.map(c => `<td>${formatInline(escapeHtml(c))}</td>`).join('') + '</tr>');
+            out.push('<tr>' + cells.map(c => `<td${tableCellClass(c, currentTableClass)}>${formatInline(escapeHtml(c))}</td>`).join('') + '</tr>');
           }
           continue;
         }
-        if (inTable) { out.push('</tbody></table></div>'); inTable = false; }
+        if (inTable) { out.push('</tbody></table></div>'); inTable = false; currentTableClass = ''; }
 
         const h = /^(#{1,6})\s+(.*)$/.exec(line);
         if (h) {
@@ -662,10 +794,93 @@
       return docs;
     }
 
+    function shortRailLabel(name) {
+      const cleaned = String(name || '').replace(/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\uFE0F\u200D\s]+/gu, '').trim();
+      return cleaned || String(name || '');
+    }
+
+    function showInstantTooltip(anchor) {
+      const tip = $('rail-tooltip');
+      const text = anchor?.getAttribute?.('data-tooltip');
+      if (!tip || !text) return;
+      tip.textContent = text;
+      tip.hidden = false;
+      const rect = anchor.getBoundingClientRect();
+      const tipRect = tip.getBoundingClientRect();
+      const left = rect.right + 10 + tipRect.width <= window.innerWidth - 8
+        ? rect.right + 10
+        : Math.max(8, rect.left - tipRect.width - 10);
+      const top = Math.max(8, Math.min(window.innerHeight - tipRect.height - 8, rect.top + rect.height / 2 - tipRect.height / 2));
+      tip.style.left = `${Math.round(left)}px`;
+      tip.style.top = `${Math.round(top)}px`;
+    }
+
+    function hideInstantTooltip() {
+      const tip = $('rail-tooltip');
+      if (tip) tip.hidden = true;
+    }
+
+    function renderSidebarRail(docs = []) {
+      const rail = $('sidebar-rail');
+      if (!rail) return;
+      rail.replaceChildren();
+
+      const searchBtn = document.createElement('button');
+      searchBtn.type = 'button';
+      searchBtn.className = 'rail-btn';
+      searchBtn.setAttribute('data-tooltip', 'Search specs & filter tree');
+      searchBtn.setAttribute('aria-label', 'Search specs and filter tree');
+      searchBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span class="rail-label">Search</span>';
+      searchBtn.onclick = () => {
+        hideInstantTooltip();
+        toggleSidebar(false);
+        $('search-input').focus();
+      };
+      rail.appendChild(searchBtn);
+
+      if (!docs.length) return;
+      const div = document.createElement('div');
+      div.className = 'rail-divider';
+      rail.appendChild(div);
+
+      for (const doc of docs) {
+        for (const rootNode of doc.roots) {
+          const isBranchSelected = Boolean(
+            state.selectedNode &&
+            state.selectedNode.documentId === rootNode.documentId &&
+            (state.selectedNode.path === rootNode.path || state.selectedNode.path?.startsWith(rootNode.path + '/'))
+          );
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'rail-btn' + (isBranchSelected ? ' active' : '');
+          const fullLabel = `${rootNode.name}${docs.length > 1 ? ` (${doc.name})` : ''}`;
+          btn.setAttribute('data-tooltip', fullLabel);
+          btn.setAttribute('aria-label', rootNode.name);
+          const key = `${rootNode.documentId}:${rootNode.nodeId || rootNode.path}`;
+          const svg = rootNode.hasSpec
+            ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M21 15l-5-5L5 20"/></svg>'
+            : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>';
+          const lbl = document.createElement('span');
+          lbl.className = 'rail-label';
+          lbl.textContent = shortRailLabel(rootNode.name);
+          btn.innerHTML = svg;
+          btn.appendChild(lbl);
+          btn.onclick = () => {
+            hideInstantTooltip();
+            state.expanded.add(key);
+            if (state.mainTab === 'canvas') openCanvasForNode(rootNode);
+            else selectNode(rootNode);
+          };
+          rail.appendChild(btn);
+        }
+      }
+    }
+
     function renderSidebar() {
       const container = $('tree-scroll');
       container.replaceChildren();
       if (state.searchMode && state.searchResults) {
+        renderSidebarRail([]);
         const hits = state.searchResults.matches || [];
         $('tree-stats').textContent = `${hits.length} search match(es)`;
         if (!hits.length) {
@@ -690,9 +905,10 @@
         return;
       }
 
-      if (!state.tree) return;
+      if (!state.tree) { renderSidebarRail([]); return; }
       const filterText = $('search-input').value || '';
       const docs = buildTreeModel(state.tree.nodes || [], filterText);
+      renderSidebarRail(docs);
       $('tree-stats').textContent = `${state.tree.nodes.length} of ${state.tree.totalMatched} nodes`;
 
       for (const doc of docs) {
@@ -716,8 +932,10 @@
           row.style.paddingLeft = `${8 + level * 14}px`;
 
           const toggle = document.createElement('span');
-          toggle.className = 'tree-toggle';
-          toggle.textContent = hasKids ? (isOpen ? '▾' : '▸') : '•';
+          toggle.className = 'tree-toggle' + (hasKids && isOpen ? ' open' : '');
+          toggle.innerHTML = hasKids
+            ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>'
+            : '<span class="tree-dot"></span>';
           if (hasKids) {
             toggle.onclick = e => {
               e.stopPropagation();
@@ -771,6 +989,23 @@
       renderCanvasBackground();
     };
 
+    try { state.sidebarCollapsed = localStorage.getItem('fhk-sidebar-collapsed') === '1'; } catch {}
+    function renderSidebarToggle() {
+      const collapsed = Boolean(state.sidebarCollapsed);
+      $('workspace').classList.toggle('sidebar-collapsed', collapsed);
+      const btn = $('toggle-sidebar');
+      btn.setAttribute('aria-expanded', String(!collapsed));
+      btn.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
+      btn.setAttribute('data-tooltip', collapsed ? 'Expand sidebar ([)' : 'Collapse sidebar ([)');
+    }
+    function toggleSidebar(next = !state.sidebarCollapsed) {
+      hideInstantTooltip();
+      state.sidebarCollapsed = Boolean(next);
+      try { localStorage.setItem('fhk-sidebar-collapsed', state.sidebarCollapsed ? '1' : '0'); } catch {}
+      renderSidebarToggle();
+    }
+    renderSidebarToggle();
+
     function setMainTab(tab) {
       state.mainTab = tab;
       $('canvas-background').hidden = tab !== 'canvas';
@@ -779,6 +1014,7 @@
       $('tab-ds').classList.toggle('active', tab === 'ds');
       $('tab-srs').classList.toggle('active', tab === 'srs');
       $('detail').classList.toggle('canvas-active', tab === 'canvas');
+      $('detail').classList.toggle('split-view', tab === 'ds' || tab === 'srs');
     }
 
     async function selectNode(node) {
@@ -984,12 +1220,25 @@
             <button id="btn-fonts" type="button">${state.dsIncludeFonts ? 'Hide' : 'Show'} FONTS_SETUP.md</button>
           </div>
         </div>
-        ${state.dsIncludeFonts && summary.fontsSetup ? `<section class="card" style="margin-bottom:16px"><div class="markdown">${renderMarkdown(summary.fontsSetup)}</div></section>` : ''}
-        <div class="ds-grid">
-          <div class="card" id="ds-list" style="max-height:68vh;overflow:auto"></div>
-          <div class="card" id="ds-detail"><p style="color:var(--muted)">Select a component to inspect variants, sample snippets, and screens.</p></div>
+        ${state.dsIncludeFonts && summary.fontsSetup ? `<section class="card" style="margin-bottom:16px;max-height:36vh;overflow:auto;flex-shrink:0"><div class="markdown">${renderMarkdown(summary.fontsSetup)}</div></section>` : ''}
+        <div id="ds-grid" class="ds-grid${state.dsNavCollapsed ? ' ds-nav-collapsed' : ''}">
+          <div class="ds-nav-panel" id="ds-list" style="overflow:auto"></div>
+          <div class="ds-detail-shell">
+            <button id="btn-ds-nav" class="panel-edge-toggle" type="button" aria-controls="ds-list" aria-expanded="${String(!state.dsNavCollapsed)}" aria-label="${state.dsNavCollapsed ? 'Expand components list' : 'Collapse components list'}" data-tooltip="${state.dsNavCollapsed ? 'Expand components' : 'Collapse components'}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+            </button>
+            <div class="card ds-detail-panel" id="ds-detail"><p style="color:var(--muted)">Select a component to inspect variants, sample snippets, and screens.</p></div>
+          </div>
         </div>
       `;
+      $('btn-ds-nav').onclick = () => {
+        hideInstantTooltip();
+        state.dsNavCollapsed = !state.dsNavCollapsed;
+        $('ds-grid').classList.toggle('ds-nav-collapsed', state.dsNavCollapsed);
+        $('btn-ds-nav').setAttribute('aria-expanded', String(!state.dsNavCollapsed));
+        $('btn-ds-nav').setAttribute('aria-label', state.dsNavCollapsed ? 'Expand components list' : 'Collapse components list');
+        $('btn-ds-nav').setAttribute('data-tooltip', state.dsNavCollapsed ? 'Expand components' : 'Collapse components');
+      };
       $('btn-fonts').onclick = () => { state.dsIncludeFonts = !state.dsIncludeFonts; loadDesignSystem(componentName); };
 
       const listEl = $('ds-list');
@@ -1000,8 +1249,8 @@
       for (const c of comps) {
         const b = document.createElement('button');
         b.type = 'button';
-        b.className = 'ds-item' + (componentName === c.name ? ' selected' : '');
-        b.innerHTML = `<span>${escapeHtml(c.name)}</span><span class="pill">${escapeHtml(c.totalUsageCount || 0)}</span>`;
+        b.className = 'ds-item ds-item-row' + (componentName === c.name ? ' selected' : '');
+        b.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(c.name)}</span><span class="ds-meta-count">${escapeHtml(c.totalUsageCount || 0)}</span>`;
         b.onclick = () => loadDesignSystem(c.name);
         listEl.appendChild(b);
       }
@@ -1127,19 +1376,33 @@
             ${active ? `<button id="btn-srs-raw" type="button">${state.srsRaw ? 'Rendered' : 'Raw Markdown'}</button>` : ''}
           </div>
         </div>
-        <div class="ds-grid">
-          <div class="card" style="max-height:72vh;display:flex;flex-direction:column">
+        <div id="srs-grid" class="ds-grid${state.srsNavCollapsed ? ' ds-nav-collapsed' : ''}">
+          <div id="srs-nav-panel" class="ds-nav-panel">
             <div class="srs-search-row">
               <input id="srs-search-input" type="search" placeholder="Search SRS…" value="${escapeHtml(state.srsSearchResults?.query || '')}">
               <button id="srs-search-go" type="button">Find</button>
             </div>
             <div id="srs-list" style="overflow:auto;flex:1"></div>
           </div>
-          <div class="card" id="srs-detail" style="max-height:72vh;overflow:auto">
-            <p style="color:var(--muted)">Select a section on the left to read its SRS details.</p>
+          <div class="ds-detail-shell">
+            <button id="btn-srs-nav" class="panel-edge-toggle" type="button" aria-controls="srs-nav-panel" aria-expanded="${String(!state.srsNavCollapsed)}" aria-label="${state.srsNavCollapsed ? 'Expand SRS sections' : 'Collapse SRS sections'}" data-tooltip="${state.srsNavCollapsed ? 'Expand sections' : 'Collapse sections'}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+            </button>
+            <div class="card ds-detail-panel" id="srs-detail">
+              <p style="color:var(--muted)">Select a section on the left to read its SRS details.</p>
+            </div>
           </div>
         </div>
       `;
+
+      $('btn-srs-nav').onclick = () => {
+        hideInstantTooltip();
+        state.srsNavCollapsed = !state.srsNavCollapsed;
+        $('srs-grid').classList.toggle('ds-nav-collapsed', state.srsNavCollapsed);
+        $('btn-srs-nav').setAttribute('aria-expanded', String(!state.srsNavCollapsed));
+        $('btn-srs-nav').setAttribute('aria-label', state.srsNavCollapsed ? 'Expand SRS sections' : 'Collapse SRS sections');
+        $('btn-srs-nav').setAttribute('data-tooltip', state.srsNavCollapsed ? 'Expand sections' : 'Collapse sections');
+      };
 
       if ($('btn-srs-index')) $('btn-srs-index').onclick = () => loadSrs('INDEX.md');
       if ($('btn-srs-comments')) $('btn-srs-comments').onclick = () => loadSrs('COMMENTS.md');
@@ -1162,18 +1425,34 @@
         for (const hit of searchHits) {
           const b = document.createElement('button');
           b.type = 'button';
-          b.className = 'ds-item' + (active && active.file === hit.file ? ' selected' : '');
+          b.className = 'ds-item ds-item-row' + (active && active.file === hit.file ? ' selected' : '');
           b.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(hit.title)}</span><span class="pill">${escapeHtml((hit.snippets || []).length)}</span>`;
           b.onclick = () => loadSrs(hit.file);
           listEl.appendChild(b);
         }
       } else {
+        const ACRONYMS = new Set(['SIT', 'ADFS', 'SSO', 'UI', 'UX', 'AI', 'API', 'URL', 'ID', 'SRS', 'FRD', 'UC', 'SCB', 'SAP', 'MCP', 'SQL', 'RBAC', 'CSV', 'PDF', 'OTP', 'SLA', 'UTC', 'SGT', 'LLM']);
+        const formatHeadingText = rawTitle => {
+          const letters = rawTitle.replace(/[^a-zA-Z]/g, '');
+          if (!letters || letters !== letters.toUpperCase()) return rawTitle;
+          return rawTitle.split(/(\s+|\/|-)/).map(tok => {
+            const clean = tok.replace(/[^A-Za-z]/g, '');
+            if (!clean) return tok;
+            if (ACRONYMS.has(clean.toUpperCase())) return tok.toUpperCase();
+            return tok.charAt(0).toUpperCase() + tok.slice(1).toLowerCase();
+          }).join('');
+        };
         for (const sec of sections) {
           const b = document.createElement('button');
           b.type = 'button';
           b.className = 'ds-item' + (active && active.file === sec.file ? ' selected' : '');
-          b.title = sec.summary || sec.title;
-          b.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(sec.title)}</span><span class="pill">${escapeHtml(sec.wordCount || 0)}w</span>`;
+          const m = /^([A-Z]+-[A-Z0-9-]+|\d+(?:\.\d+)*)(?:\s*[:·-]\s*|\s+(?=[A-Za-z]))(.+)$/.exec(sec.title || '');
+          const words = `${escapeHtml(sec.wordCount || 0)}w`;
+          if (m) {
+            b.innerHTML = `<span class="ds-item-meta"><span>${escapeHtml(m[1])}</span><span>${words}</span></span><span class="ds-item-title">${escapeHtml(formatHeadingText(m[2]))}</span>`;
+          } else {
+            b.innerHTML = `<span class="ds-item-meta"><span>#${escapeHtml(sec.index || '')}</span><span>${words}</span></span><span class="ds-item-title">${escapeHtml(formatHeadingText(sec.title))}</span>`;
+          }
           b.onclick = () => loadSrs(sec.file);
           listEl.appendChild(b);
         }
@@ -1491,6 +1770,30 @@
       $('clear-search').hidden = true;
       renderSidebar();
     };
+    $('toggle-sidebar').onclick = () => toggleSidebar();
+    document.addEventListener('pointerover', e => {
+      const target = e.target?.closest?.('[data-tooltip]');
+      if (target) showInstantTooltip(target);
+    });
+    document.addEventListener('pointerout', e => {
+      const target = e.target?.closest?.('[data-tooltip]');
+      if (target && !target.contains(e.relatedTarget)) hideInstantTooltip();
+    });
+    document.addEventListener('focusin', e => {
+      const target = e.target?.closest?.('[data-tooltip]');
+      if (target) showInstantTooltip(target);
+    });
+    document.addEventListener('focusout', e => {
+      const target = e.target?.closest?.('[data-tooltip]');
+      if (target) hideInstantTooltip();
+    });
+    document.addEventListener('scroll', hideInstantTooltip, true);
+    document.addEventListener('keydown', e => {
+      if (e.key !== '[' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+      toggleSidebar();
+    });
     $('expand-all').onclick = () => {
       for (const n of state.tree?.nodes || []) state.expanded.add(`${n.documentId}:${n.nodeId}`);
       renderSidebar();
