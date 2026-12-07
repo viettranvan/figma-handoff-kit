@@ -145,6 +145,10 @@ test('browse server exposes authenticated read-only endpoints and blocks unautho
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.match(html, /Figma Handoff Explorer/);
+    assert.match(html, /id="toggle-sidebar"/);
+    assert.match(html, /id="btn-srs-nav"/);
+    assert.match(html, /id="rail-tooltip"/);
+    assert.match(html, /srs-prose-cell/);
     assert.ok(html.includes(server.browseToken));
 
     // Security gates: missing token -> 401, bad origin -> 403, POST -> 405, bad Host -> 403

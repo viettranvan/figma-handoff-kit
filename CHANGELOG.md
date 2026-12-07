@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.13
+
+- Improve SRS and Markdown table readability in `figma-handoff browse` (`bin/browse-ui.html`) by switching `.markdown` prose wrapping from `overflow-wrap: anywhere` to normal word wrapping (`overflow-wrap: break-word`), keeping code/ID tokens (`srs-code-cell`) unbroken, giving wide prose columns (`srs-prose-cell`) a comfortable `320px` minimum inside `.markdown-table-scroll`, and adding subtle row striping.
+- Add collapsible/expandable navigation to both the Figma tree sidebar (`68px` compact rail with icon, short label, instant hover tooltip, and `[` keyboard shortcut) and the SRS/Design System navigation panels (`#btn-srs-nav`, `#btn-ds-nav`) using border-straddling `<` / `>` toggles (`32×36px`) and crisp SVG tree disclosure chevrons.
+- Improve visual hierarchy in SRS & Design System views by pairing a flat, recessed TOC rail (formatted micro-codes + Title Case section names) with an elevated reading card (`--reader-surface`).
+
 ## 0.2.12
 
 - Add `srsDir` project config and `--srs-dir` CLI support across `figma-handoff mcp` and `figma-handoff browse` (`bin/mcp-store.js`, `bin/mcp.js`, `bin/browse.js`, `bin/help.js`), exposing `hasSrs` and `srs` metadata in `list_projects`.
