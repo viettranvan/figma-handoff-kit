@@ -148,13 +148,14 @@ EXAMPLES
   figma-handoff export "https://www.figma.com/design/FILE/Design?node-id=1-2" --force
 `;
   const mcp = `USAGE
-  figma-handoff mcp [--dir [label=]path]... [--config file.json] [--project name|id]... [options]
+  figma-handoff mcp [--dir [label=]path]... [--srs-dir [label=]path]... [--config file.json] [--project name|id]... [options]
 
 Start a read-only Model Context Protocol (MCP) server over stdio (JSON-RPC 2.0).
 Logs and errors go to stderr; stdout carries MCP protocol messages only.
 
 OPTIONS
   --dir [label=]path         Mount an export directory directly (repeatable).
+  --srs-dir [label=]path     Mount a normalized SRS directory (repeatable; or set "srsDir" in mcp.json).
   --config <file.json>       Load projects from a JSON config file.
   --project <name|id>        Filter mounted/registered projects (repeatable).
   --cache-dir <path>         Directory for resized preview screenshots (default: OS tmpdir).
@@ -164,7 +165,8 @@ OPTIONS
   -h, --help                 Show this help without starting the server.
 
 TOOLS
-  list_projects, list_tree, list_canvas_bounds, get_flow_notes, get_frame, get_asset, get_design_system, search_specs
+  list_projects, list_tree, list_canvas_bounds, get_flow_notes, get_frame, get_asset, get_design_system, search_specs,
+  list_srs, get_srs_section, get_srs_asset, search_srs
 
 EXAMPLES
   figma-handoff mcp
@@ -255,6 +257,7 @@ OPTIONS
   --key <path>               SSH private key path.
   --local                    Browse local registered projects instead of SSH.
   --dir [label=]path         Browse a local export directory directly (repeatable).
+  --srs-dir [label=]path     Mount a local normalized SRS directory (repeatable).
   --config <file.json>       Browse local projects listed in an mcp.json file.
   --project <name|id>        Filter local projects (repeatable).
   --http-port <port>         Local viewer port (default: random free port).

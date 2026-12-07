@@ -188,11 +188,16 @@
 
     .ds-grid { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; }
     .ds-item {
-      display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; text-align: left;
       padding: 8px 10px; margin-bottom: 4px; border-radius: 8px; border: 1px solid transparent; background: transparent;
     }
     .ds-item:hover { background: var(--surface-2); }
     .ds-item.selected { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+    .srs-asset-slot { display: block; margin: 10px 0; }
+    .srs-asset-slot img { max-width: 100%; max-height: 520px; border: 1px solid var(--border); border-radius: 8px; cursor: zoom-in; display: block; background: #fff; }
+    .srs-section-link { border: 0; padding: 0; background: transparent; color: var(--accent-text); text-decoration: underline; cursor: pointer; font: inherit; }
+    .srs-search-row { display: flex; gap: 6px; margin-bottom: 10px; }
+    .srs-search-row input { flex: 1; min-width: 0; }
 
     .toast {
       position: fixed; right: 16px; bottom: 16px; padding: 10px 14px; border-radius: 8px;
@@ -326,6 +331,7 @@
       <button id="tab-screens" type="button" class="active">Screens</button>
       <button id="tab-canvas" type="button">Canvas</button>
       <button id="tab-ds" type="button">Design System</button>
+      <button id="tab-srs" type="button">SRS</button>
     </div>
   </header>
 
@@ -372,6 +378,11 @@
       dsSummary: null,
       dsSelected: null,
       dsIncludeFonts: false,
+      srsSummary: null,
+      srsSelected: null,
+      srsRaw: false,
+      srsSearchResults: null,
+      srsBlobUrls: [],
       boundsCache: new Map(),
       imageCache: new Map(),
       canvas: { epoch: 0 }
@@ -407,16 +418,61 @@
       return escaped
         .replace(/`([^`]+)`/g, '<code>$1</code>')
         .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+        .replace(/!\[([^\]]*)\]\((?:\.\.\/)?assets\/([a-zA-Z0-9._-]+)\)/g, '<span class="srs-asset-slot" data-srs-asset="$2" data-alt="$1"></span>')
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+        .replace(/\[([^\]]+)\]\((sections\/[a-zA-Z0-9._-]+\.md|COMMENTS\.md|INDEX\.md)\)/g, '<button type="button" class="srs-section-link" data-srs-section="$2">$1</button>')
+        .replace(/&lt;(https?:\/\/[^&\s]+)&gt;/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+    }
+
+    function sanitizeHtmlTable(rawHtml) {
+      const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+      const allowed = new Set(['TABLE', 'COLGROUP', 'COL', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'P', 'BR', 'STRONG', 'EM', 'B', 'I', 'CODE', 'UL', 'OL', 'LI', 'A', 'IMG', 'SPAN']);
+      function serialize(node) {
+        if (node.nodeType === 3) return escapeHtml(node.nodeValue || '');
+        if (node.nodeType !== 1) return '';
+        const tag = node.tagName;
+        if (!allowed.has(tag)) {
+          return Array.from(node.childNodes).map(serialize).join('');
+        }
+        if (tag === 'IMG') {
+          const src = node.getAttribute('src') || '';
+          const m = /(?:^|\/)assets\/([a-zA-Z0-9._-]+)$/.exec(src.trim());
+          if (m) return `<span class="srs-asset-slot" data-srs-asset="${escapeHtml(m[1])}" data-alt="${escapeHtml(node.getAttribute('alt') || '')}"></span>`;
+          return '';
+        }
+        if (tag === 'BR') return '<br>';
+        if (tag === 'COL') return '<col>';
+        const lower = tag.toLowerCase();
+        let attrs = '';
+        if (tag === 'A') {
+          const href = node.getAttribute('href') || '';
+          if (/^https?:\/\//i.test(href)) attrs = ` href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"`;
+        } else if (tag === 'TD' || tag === 'TH') {
+          const cs = Number(node.getAttribute('colspan'));
+          const rs = Number(node.getAttribute('rowspan'));
+          if (Number.isInteger(cs) && cs > 1 && cs <= 20) attrs += ` colspan="${cs}"`;
+          if (Number.isInteger(rs) && rs > 1 && rs <= 20) attrs += ` rowspan="${rs}"`;
+        }
+        const inner = Array.from(node.childNodes).map(serialize).join('');
+        return `<${lower}${attrs}>${inner}</${lower}>`;
+      }
+      const tables = Array.from(doc.body.children).filter(el => el.tagName === 'TABLE');
+      return tables.map(t => `<div class="markdown-table-scroll">${serialize(t)}</div>`).join('\n');
     }
 
     function renderMarkdown(raw) {
       const text = String(raw || '').replace(/\r\n/g, '\n');
       const codeBlocks = [];
-      const withPlaceholders = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+      const htmlTables = [];
+      let withPlaceholders = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
         const idx = codeBlocks.length;
         codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`);
         return `\u0000CODEBLOCK_${idx}\u0000`;
+      });
+      withPlaceholders = withPlaceholders.replace(/<table\b[\s\S]*?<\/table>/gi, match => {
+        const idx = htmlTables.length;
+        htmlTables.push(sanitizeHtmlTable(match));
+        return `\n\u0000HTMLTABLE_${idx}\u0000\n`;
       });
 
       const lines = withPlaceholders.split('\n');
@@ -444,7 +500,19 @@
           out.push(codeBlocks[Number(codeMatch[1])]);
           continue;
         }
+        const htmlTableMatch = /^\u0000HTMLTABLE_(\d+)\u0000$/.exec(line.trim());
+        if (htmlTableMatch) {
+          closeBlocks();
+          out.push(htmlTables[Number(htmlTableMatch[1])]);
+          continue;
+        }
         if (!line.trim()) { closeBlocks(); continue; }
+        const standaloneImg = /^<img\b[^>]*\bsrc=["'](?:\.\.\/)?assets\/([a-zA-Z0-9._-]+)["'][^>]*>$/i.exec(line.trim());
+        if (standaloneImg) {
+          closeBlocks();
+          out.push(`<span class="srs-asset-slot" data-srs-asset="${escapeHtml(standaloneImg[1])}"></span>`);
+          continue;
+        }
         if (/^\|.*\|$/.test(line.trim())) {
           closeList();
           const cells = line.trim().slice(1, -1).split('|').map(c => c.trim());
@@ -475,7 +543,7 @@
         }
         if (inTable) { out.push('</tbody></table></div>'); inTable = false; }
 
-        const h = /^(#{1,3})\s+(.*)$/.exec(line);
+        const h = /^(#{1,6})\s+(.*)$/.exec(line);
         if (h) {
           closeBlocks();
           const lvl = h[1].length;
@@ -709,6 +777,7 @@
       $('tab-screens').classList.toggle('active', tab === 'screens');
       $('tab-canvas').classList.toggle('active', tab === 'canvas');
       $('tab-ds').classList.toggle('active', tab === 'ds');
+      $('tab-srs').classList.toggle('active', tab === 'srs');
       $('detail').classList.toggle('canvas-active', tab === 'canvas');
     }
 
@@ -963,6 +1032,161 @@
           li.appendChild(a);
           ul.appendChild(li);
         }
+      }
+    }
+
+    function clearSrsBlobs() {
+      for (const u of state.srsBlobUrls) URL.revokeObjectURL(u);
+      state.srsBlobUrls = [];
+    }
+
+    async function hydrateSrsAssets(container) {
+      const slots = container.querySelectorAll('.srs-asset-slot[data-srs-asset]');
+      for (const slot of slots) {
+        const assetName = slot.getAttribute('data-srs-asset');
+        const alt = slot.getAttribute('data-alt') || assetName;
+        if (!assetName) continue;
+        try {
+          const params = new URLSearchParams({ project: state.project, asset: assetName });
+          const res = await fetch(`/api/srs/asset?${params}`, { headers: { 'X-Browse-Token': CFG.token } });
+          if (!res.ok) continue;
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          state.srsBlobUrls.push(url);
+          const img = document.createElement('img');
+          img.src = url;
+          img.alt = alt;
+          img.onclick = () => {
+            $('lightbox-img').src = url;
+            $('lightbox').showModal();
+          };
+          slot.replaceChildren(img);
+        } catch { /* keep empty slot if asset unavailable */ }
+      }
+      container.querySelectorAll('.srs-section-link[data-srs-section]').forEach(btn => {
+        btn.onclick = () => loadSrs(btn.getAttribute('data-srs-section'));
+      });
+    }
+
+    async function loadSrs(targetSection = null, { searchQuery = null } = {}) {
+      if (!state.project) return;
+      const detail = $('detail');
+      clearSrsBlobs();
+
+      if (!state.srsSummary || state.srsSummary.project !== state.project) {
+        const params = new URLSearchParams({ project: state.project, limit: '500' });
+        state.srsSummary = await apiJson(`/api/srs?${params}`);
+      }
+
+      const summary = state.srsSummary;
+      if (!summary.hasSrs) {
+        detail.innerHTML = `
+          <div class="empty-state">
+            <h2>No SRS configured for ${escapeHtml(state.project)}</h2>
+            <p style="color:var(--muted)">Add <code>"srsDir"</code> for this project in <code>mcp.json</code> (or pass <code>--srs-dir</code> locally) to browse normalized SRS sections here.</p>
+          </div>
+        `;
+        return;
+      }
+
+      if (searchQuery !== null) {
+        const trimmed = searchQuery.trim();
+        if (trimmed) {
+          const params = new URLSearchParams({ project: state.project, query: trimmed, limit: '50' });
+          state.srsSearchResults = await apiJson(`/api/srs/search?${params}`);
+        } else {
+          state.srsSearchResults = null;
+        }
+      }
+
+      const defaultSection = summary.hasIndex ? 'INDEX.md' : (summary.sections[0]?.file || null);
+      const sectionKey = targetSection || state.srsSelected?.file || defaultSection;
+      if (sectionKey && (!state.srsSelected || state.srsSelected.project !== state.project || state.srsSelected.file !== sectionKey && state.srsSelected.id !== sectionKey)) {
+        const params = new URLSearchParams({ project: state.project, section: sectionKey });
+        state.srsSelected = await apiJson(`/api/srs/section?${params}`);
+      }
+
+      const active = state.srsSelected;
+      const sections = summary.sections || [];
+      const searchHits = state.srsSearchResults?.matches || null;
+
+      detail.innerHTML = `
+        <div class="detail-header">
+          <div>
+            <h1>SRS · ${escapeHtml(summary.title || state.project)}</h1>
+            <div class="meta-row">
+              <span class="pill">v${escapeHtml(summary.version || 'unknown')}</span>
+              <span>Updated: ${escapeHtml(summary.updatedAt || 'unknown')}</span>
+              <span>${sections.length} section(s)</span>
+            </div>
+          </div>
+          <div class="action-bar">
+            ${summary.hasIndex ? '<button id="btn-srs-index" type="button">INDEX.md</button>' : ''}
+            ${summary.hasComments ? `<button id="btn-srs-comments" type="button">Comments (${escapeHtml(summary.commentsCount || 0)})</button>` : ''}
+            ${active ? '<button id="btn-srs-prompt" type="button">Copy AI Prompt</button>' : ''}
+            ${active ? `<button id="btn-srs-raw" type="button">${state.srsRaw ? 'Rendered' : 'Raw Markdown'}</button>` : ''}
+          </div>
+        </div>
+        <div class="ds-grid">
+          <div class="card" style="max-height:72vh;display:flex;flex-direction:column">
+            <div class="srs-search-row">
+              <input id="srs-search-input" type="search" placeholder="Search SRS…" value="${escapeHtml(state.srsSearchResults?.query || '')}">
+              <button id="srs-search-go" type="button">Find</button>
+            </div>
+            <div id="srs-list" style="overflow:auto;flex:1"></div>
+          </div>
+          <div class="card" id="srs-detail" style="max-height:72vh;overflow:auto">
+            <p style="color:var(--muted)">Select a section on the left to read its SRS details.</p>
+          </div>
+        </div>
+      `;
+
+      if ($('btn-srs-index')) $('btn-srs-index').onclick = () => loadSrs('INDEX.md');
+      if ($('btn-srs-comments')) $('btn-srs-comments').onclick = () => loadSrs('COMMENTS.md');
+      if ($('btn-srs-raw')) $('btn-srs-raw').onclick = () => { state.srsRaw = !state.srsRaw; loadSrs(active.file); };
+      if ($('btn-srs-prompt')) {
+        $('btn-srs-prompt').onclick = () => copyText(`Read SRS section "${active.id}" (project: ${state.project}) via get_srs_section and cross-check with Figma.`, 'SRS prompt');
+      }
+      $('srs-search-go').onclick = () => loadSrs(null, { searchQuery: $('srs-search-input').value });
+      $('srs-search-input').onkeydown = e => {
+        if (e.key === 'Enter') loadSrs(null, { searchQuery: $('srs-search-input').value });
+      };
+
+      const listEl = $('srs-list');
+      if (searchHits) {
+        const hdr = document.createElement('div');
+        hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted);margin-bottom:8px';
+        hdr.innerHTML = `<span>${searchHits.length} match(es)</span><button id="srs-clear-search" type="button" style="padding:2px 6px;font-size:11px">Clear</button>`;
+        listEl.appendChild(hdr);
+        $('srs-clear-search').onclick = () => { state.srsSearchResults = null; loadSrs(active?.file || null); };
+        for (const hit of searchHits) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'ds-item' + (active && active.file === hit.file ? ' selected' : '');
+          b.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(hit.title)}</span><span class="pill">${escapeHtml((hit.snippets || []).length)}</span>`;
+          b.onclick = () => loadSrs(hit.file);
+          listEl.appendChild(b);
+        }
+      } else {
+        for (const sec of sections) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'ds-item' + (active && active.file === sec.file ? ' selected' : '');
+          b.title = sec.summary || sec.title;
+          b.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(sec.title)}</span><span class="pill">${escapeHtml(sec.wordCount || 0)}w</span>`;
+          b.onclick = () => loadSrs(sec.file);
+          listEl.appendChild(b);
+        }
+      }
+
+      if (active) {
+        const det = $('srs-detail');
+        const anc = active.ancestors?.length ? `<div class="meta-row" style="margin-bottom:10px"><span>${escapeHtml(active.ancestors.join(' › '))}</span></div>` : '';
+        const truncNote = active.truncated ? `<p class="notes-box">Truncated to ${active.content.length} of ${active.originalChars} chars.</p>` : '';
+        det.innerHTML = state.srsRaw
+          ? `${anc}${truncNote}<div class="markdown"><pre><code>${escapeHtml(active.content)}</code></pre></div>`
+          : `${anc}${truncNote}<div class="markdown">${renderMarkdown(active.content)}</div>`;
+        await hydrateSrsAssets(det);
       }
     }
 
@@ -1246,7 +1470,12 @@
       state.selectedNode = null;
       state.dsSummary = null;
       state.dsSelected = null;
+      state.srsSummary = null;
+      state.srsSelected = null;
+      state.srsSearchResults = null;
       await loadTree();
+      if (state.mainTab === 'srs') loadSrs();
+      else if (state.mainTab === 'ds') loadDesignSystem();
     };
     $('search-input').addEventListener('input', () => {
       if (!state.searchMode) renderSidebar();
@@ -1279,6 +1508,12 @@
     $('tab-ds').onclick = () => {
       setMainTab('ds');
       loadDesignSystem();
+    };
+    $('tab-srs').onclick = () => {
+      setMainTab('srs');
+      loadSrs().catch(err => {
+        $('detail').innerHTML = `<div class="empty-state"><h3>Failed to load SRS</h3><p style="color:var(--muted)">${escapeHtml(err.message)}</p></div>`;
+      });
     };
     $('lightbox').onclick = () => $('lightbox').close();
 

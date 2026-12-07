@@ -120,11 +120,69 @@ const TOOLS = [
       required: ['query'],
       additionalProperties: false
     }
+  },
+  {
+    name: 'list_srs',
+    description: 'List normalized SRS sections, version metadata, and summary descriptions for a project (requires srsDir in mcp.json or --srs-dir).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
+        query: { type: 'string', description: 'Case-insensitive filter matching section id, title, headings, or summary.' },
+        limit: { type: 'number', description: 'Maximum sections to return (default 200, max 500).' },
+        offset: { type: 'number', description: 'Pagination offset (default 0).' }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_srs_section',
+    description: 'Read a normalized SRS section markdown file, INDEX.md, or COMMENTS.md by id, filename, number, or title substring.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
+        section: { type: 'string', description: 'Section id, file (e.g. "sections/04-...md"), index number, "INDEX.md", or "COMMENTS.md".' },
+        max_chars: { type: 'number', description: 'Maximum characters to return (default 60000, max 200000).' }
+      },
+      required: ['section'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_srs_asset',
+    description: 'Read an embedded SRS diagram or image referenced in an SRS section (from srs/assets/).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
+        asset: { type: 'string', description: 'Asset filename (e.g. "image1.png" or "../assets/image1.png").' },
+        mode: { type: 'string', enum: ['auto', 'preview', 'original'], description: 'Image return mode (default "auto").' },
+        include_base64: { type: 'boolean', description: 'Include raw base64 string in text metadata when returning original image.' }
+      },
+      required: ['asset'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'search_srs',
+    description: 'Search text across normalized SRS sections, INDEX.md, and COMMENTS.md.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
+        query: { type: 'string', description: 'Case-insensitive text to search for.' },
+        limit: { type: 'number', description: 'Maximum matching sections to return (default 25, max 100).' }
+      },
+      required: ['query'],
+      additionalProperties: false
+    }
   }
 ];
 
 export function parseMcpArgs(args) {
   const dirs = [];
+  const srsDirs = [];
   const projectFilters = [];
   let configPath = null;
   let cacheDir;
@@ -141,6 +199,7 @@ export function parseMcpArgs(args) {
       return args[++i];
     };
     if (arg === '--dir') dirs.push(nextValue());
+    else if (arg === '--srs-dir') srsDirs.push(nextValue());
     else if (arg === '--config') configPath = nextValue();
     else if (arg === '--project') projectFilters.push(nextValue());
     else if (arg === '--cache-dir') cacheDir = nextValue();
@@ -157,7 +216,7 @@ export function parseMcpArgs(args) {
       throw new Error(`Unknown mcp option: ${arg}`);
     }
   }
-  return { dirs, configPath, projectFilters, cacheDir, maxImageBytes, previewMaxDim, previewQuality };
+  return { dirs, srsDirs, configPath, projectFilters, cacheDir, maxImageBytes, previewMaxDim, previewQuality };
 }
 
 function formatFrameResponse(frame) {
@@ -251,6 +310,14 @@ export function createMcpHandler(store, { version = '0.0.0' } = {}) {
         return { content: [{ type: 'text', text: JSON.stringify(store.getDesignSystem(args), null, 2) }] };
       case 'search_specs':
         return { content: [{ type: 'text', text: JSON.stringify(store.searchSpecs(args), null, 2) }] };
+      case 'list_srs':
+        return { content: [{ type: 'text', text: JSON.stringify(store.listSrs(args), null, 2) }] };
+      case 'get_srs_section':
+        return { content: [{ type: 'text', text: JSON.stringify(store.getSrsSection(args), null, 2) }] };
+      case 'get_srs_asset':
+        return formatAssetResponse(store.getSrsAsset(args));
+      case 'search_srs':
+        return { content: [{ type: 'text', text: JSON.stringify(store.searchSrs(args), null, 2) }] };
       default: {
         const err = new Error(`Unknown tool: ${name}`);
         err.code = -32602;

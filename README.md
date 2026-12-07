@@ -117,10 +117,14 @@ Developers who only need to read already-exported specs and assets from a shared
 - `get_asset` — list entries from a frame's `assets_manifest.json` (omit `asset`), or read a specific exported asset by `filename` (e.g. `"assets/logo_1_2.svg"` or `"logo_1_2.svg"`) or `nodeId`. Returns raw UTF-8 markup for `.svg` files, or an MCP image payload for raster files (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`) with `mode` (`"auto"`, `"preview"`, `"original"`) and optional `include_base64: true` when within the server size limit.
 - `get_design_system` — query `DESIGN_SYSTEM_CATALOG.json` and `FONTS_SETUP.md`.
 - `search_specs` — search text across `flow_notes.md` and `spec.md`.
+- `list_srs` — list normalized SRS sections, version metadata, and summary descriptions for a project with `srsDir` / `--srs-dir` (`project`, `query`, `limit`, `offset`).
+- `get_srs_section` — read a normalized SRS section markdown file, `INDEX.md`, or `COMMENTS.md` by id, filename, index number, or title substring (`project`, `section`, `max_chars`).
+- `get_srs_asset` — read an embedded SRS diagram or image referenced in an SRS section from `assets/` (`project`, `asset`, `mode`, `include_base64`).
+- `search_srs` — search text across normalized SRS sections, `INDEX.md`, and `COMMENTS.md` (`project`, `query`, `limit`).
 
 ### 3. Visual browser (`figma-handoff browse`)
 
-To visually browse screens, screenshots, flow notes, and Node IDs in your browser over the same read-only SSH MCP tunnel (without SFTP or extra server ports):
+To visually browse screens, screenshots, flow notes, Node IDs, Design Systems, and mounted SRS docs in your browser over the same read-only SSH MCP tunnel (without SFTP or extra server ports):
 
 ```sh
 # Uses the saved "figma-handoff-vps" alias if configured via connect
@@ -130,7 +134,7 @@ figma-handoff browse
 figma-handoff browse --host <SERVER_HOST> --port <PORT>
 ```
 
-Use **Canvas** to arrange exported screens by section. Screen positions use their
+Use **Canvas** to arrange exported screens by section, **Design System** to inspect shared components/tokens, and **SRS** (when `srsDir` or `--srs-dir` is mounted) to browse SRS sections, comments, and embedded diagrams. Screen positions in Canvas use their
 exported bounds when available. Sections are packed in the viewer. Zoom with
 Ctrl/Cmd + scroll, drag the background to pan, and double-click a screen for its
 details. Drag a title to adjust the layout locally, or use **Reset layout** to
@@ -138,12 +142,12 @@ clear those adjustments.
 
 ### 4. Server admin setup & key management
 
-1. Create an MCP config file (for example `/etc/figma-handoff/mcp.json`) mapping project names to export directories:
+1. Create an MCP config file (for example `/etc/figma-handoff/mcp.json`) mapping project names to export directories (and optional `srsDir` folders):
 
    ```json
    {
      "projects": [
-       { "name": "web", "dir": "/srv/figma-exports/web/export" },
+       { "name": "web", "dir": "/srv/figma-exports/web/export", "srsDir": "/srv/figma-exports/web/srs" },
        { "name": "mobile", "dir": "/srv/figma-exports/mobile/export" }
      ]
    }
