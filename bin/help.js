@@ -72,7 +72,7 @@ EXAMPLES
   figma-handoff open --select
 `;
   const sync = `USAGE
-  figma-handoff sync [--select] [--platform web|android|ios|mobile|all]
+  figma-handoff sync [--select] [--platform web|android|ios|mobile|all] [--css-warmup] [--profile file.json]
 
 Run figma-handoff start on this computer, open the plugin, choose Save to project and
 check Allow CLI sync/export. This pairs the current Figma document to the bridge.
@@ -81,7 +81,9 @@ Runs once, from Figma to local files. Does not watch, upload changes or delete
 obsolete export folders.
 Keep Figma, plugin and bridge running. Permission expires on plugin/bridge
 restart. Ctrl+C stops waiting, not an export already running in Figma.
-Timeout: 15 minutes. Results: checked, saved, skipped. No REST API is used.
+Waits until the job finishes (or the plugin errors/disconnects). Optional
+FIGMA_EXPORT_TIMEOUT_MINUTES=1..1440 for CI. Results: checked, saved, skipped.
+No REST API is used.
 `;
   const plugin = `USAGE
   figma-handoff plugin [--path | --open]
@@ -128,7 +130,7 @@ EXAMPLES
   figma-handoff projects remove /path/to/project
 `;
   const exportHelp = `USAGE
-  figma-handoff export <Figma-HTTPS-URL-with-node-id> [--scale 1|2|3] [--platform web|android|ios|mobile|all] [--force] [--select] [--paired-file] [--foreground] [--profile file.json]
+  figma-handoff export <Figma-HTTPS-URL-with-node-id> [--scale 1|2|3] [--platform web|android|ios|mobile|all] [--force] [--select] [--paired-file] [--foreground] [--css-warmup] [--profile file.json]
 
 Export one section/frame. Reuse the project bridge or start one for this command.
 Default background mode never opens files/menus or sends keyboard input.
@@ -141,6 +143,7 @@ If Figma does not expose fileKey, verify the open file and use --paired-file onc
 The confirmed URL/document mapping is remembered locally for this project; it is
 user-confirmed, not a Figma-verified file key. Changed URLs/documents need confirmation.
 Use --profile file.json to save per-screen phase timings from the updated plugin.
+Use --css-warmup to prefetch native CSS during screenshot rendering.
 Default platform: web. mobile includes Android and iOS. all includes web and mobile.
 Default scale: 2. --force renders again even when unchanged. No REST API is used.
 

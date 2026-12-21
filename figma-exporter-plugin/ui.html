@@ -1375,7 +1375,7 @@
       renderSummary();
       exportProjectId = projectId;
       exportForce = cliJob?.target ? !!cliJob.force : fromSync ? false : document.getElementById("force-export").checked;
-      parent.postMessage({ pluginMessage: { type: "START_EXPORT", runId: activeRunId, scope: scope, scale: scale, target:cliJob?.target, allowPairedFile:cliJob?.allowPairedFile, force: exportForce, zip: exportDelivery === "zip", platform, excludedPageIds: scope === "all_pages" ? (currentStatus?.excludedPageIds || undefined) : undefined, confirmSectionConflict: !fromSync && exportDelivery === "local", generatedCssMode: cliJob ? (cliJob.cssDuringScreenshot ? "use" : "verify") : "off" } }, "*");
+      parent.postMessage({ pluginMessage: { type: "START_EXPORT", runId: activeRunId, scope: scope, scale: scale, target:cliJob?.target, allowPairedFile:cliJob?.allowPairedFile, force: exportForce, zip: exportDelivery === "zip", platform, excludedPageIds: scope === "all_pages" ? (currentStatus?.excludedPageIds || undefined) : undefined, confirmSectionConflict: !fromSync && exportDelivery === "local", generatedCssMode: cliJob ? "verify" : "off", cssDuringScreenshot: cliJob?.cssDuringScreenshot === true } }, "*");
     };
     btnExport.onclick = event => { if(event.isTrusted) startExport(); };
     parent.postMessage({pluginMessage:{type:'GET_DOCUMENT'}},'*');
@@ -1395,7 +1395,7 @@
         if(!syncToken) {
           if(!trustedProjects.has(projectId)) return;
           const pairingProject = projectId;
-          const paired=await syncRequest('/sync/pair',{fileKey:documentFileKey,targetExport:true,platformExport:true,engineRevision:documentEngineRevision});
+          const paired=await syncRequest('/sync/pair',{fileKey:documentFileKey,targetExport:true,platformExport:true,cssWarmup:true,engineRevision:documentEngineRevision});
           if (projectId !== pairingProject || delivery !== "local" || !trustedProjects.has(pairingProject)) {
             await syncRequest('/sync/unpair', {project_id:pairingProject, token:paired.token}).catch(() => {});
             return;

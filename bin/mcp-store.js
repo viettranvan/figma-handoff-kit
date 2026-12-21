@@ -93,7 +93,10 @@ function resolveSrsDir(srsDir) {
   return realpathSync(resolved);
 }
 
-function buildProjectEntry({ name, dir, id, srsDir = null }) {
+function buildProjectEntry({ name, dir, id, srsDir = null, figmaFileKey, figmaTokenFile }) {
+  if (figmaFileKey !== undefined && (typeof figmaFileKey !== 'string' || !/^[a-zA-Z0-9]+$/.test(figmaFileKey))) {
+    throw new Error('figmaFileKey must be a Figma file or branch key');
+  }
   const resolved = resolve(dir);
   if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
     throw new Error(`Export directory does not exist: ${resolved}`);
@@ -106,7 +109,9 @@ function buildProjectEntry({ name, dir, id, srsDir = null }) {
     id: id || manifest?.projectId || hash(realDir).slice(0, 12),
     name: resolvedName,
     dir: realDir,
-    srsDir: resolveSrsDir(srsDir)
+    srsDir: resolveSrsDir(srsDir),
+    figmaFileKey,
+    figmaTokenFile
   };
 }
 
@@ -115,6 +120,7 @@ function loadProjectsFromConfig(configPath) {
   if (!existsSync(resolvedConfig)) throw new Error(`MCP config file not found: ${resolvedConfig}`);
   const raw = JSON.parse(readFileSync(resolvedConfig, 'utf8'));
   const baseDir = dirname(resolvedConfig);
+  const figmaTokenFile = raw.figmaTokenFile ? resolve(baseDir, raw.figmaTokenFile) : undefined;
   const list = [];
   if (Array.isArray(raw.projects)) {
     for (const item of raw.projects) {
@@ -122,6 +128,8 @@ function loadProjectsFromConfig(configPath) {
       list.push(buildProjectEntry({
         name: item.name,
         id: item.id || item.projectId,
+        figmaFileKey: item.figmaFileKey,
+        figmaTokenFile,
         dir: resolve(baseDir, item.dir),
         ...(typeof item.srsDir === 'string' && item.srsDir.trim() ? { srsDir: resolve(baseDir, item.srsDir) } : {})
       }));
@@ -134,6 +142,8 @@ function loadProjectsFromConfig(configPath) {
       list.push(buildProjectEntry({
         name,
         id: typeof value === 'object' ? (value.id || value.projectId) : undefined,
+        figmaFileKey: value?.figmaFileKey,
+        figmaTokenFile,
         dir: resolve(baseDir, dir),
         ...(typeof srsDir === 'string' && srsDir.trim() ? { srsDir: resolve(baseDir, srsDir) } : {})
       }));
@@ -305,6 +315,59 @@ export function createMcpStore({
       throw new Error(`Missing or invalid export-manifest.json in ${project.name}`);
     }
     return manifest;
+  }
+
+  async function listFigmaComments({ project: projectQuery } = {}) {
+    const project = resolveProject(projectQuery);
+    const { figmaFileKey, figmaTokenFile } = project;
+    if (!figmaFileKey) return { project: project.name, configured: false, threads: [] };
+
+    let token;
+    try {
+      token = (figmaTokenFile ? readFileSync(figmaTokenFile, 'utf8') : process.env.FIGMA_API_KEY)?.trim();
+    } catch {
+      throw new Error('Could not read the configured Figma token file.');
+    }
+    if (!token) throw new Error('Configure figmaTokenFile or FIGMA_API_KEY with a Figma token that has file_comments:read.');
+
+    let response;
+    try {
+      response = await fetch(`https://api.figma.com/v1/files/${encodeURIComponent(figmaFileKey)}/comments`, {
+        headers: { 'X-Figma-Token': token },
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000)
+      });
+    } catch {
+      throw new Error('Could not reach the Figma comments API.');
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`Figma comments request failed (HTTP ${response.status}).`);
+    }
+    const data = await response.json().catch(() => null);
+    if (!Array.isArray(data?.comments) || data.comments.some(comment => !comment || typeof comment.id !== 'string' || typeof comment.message !== 'string')) {
+      throw new Error('Figma returned an invalid comments response.');
+    }
+
+    const comments = data.comments.map(comment => ({
+      id: comment.id,
+      parentId: comment.parent_id || null,
+      author: comment.user?.handle || null,
+      message: comment.message,
+      createdAt: comment.created_at || null,
+      resolvedAt: comment.resolved_at || null,
+      orderId: comment.order_id ?? null,
+      position: comment.client_meta ?? null,
+      replies: []
+    }));
+    const roots = new Map(comments.filter(comment => !comment.parentId).map(comment => [comment.id, comment]));
+    const threads = [];
+    for (const comment of comments) {
+      const root = roots.get(comment.parentId);
+      if (root) root.replies.push(comment);
+      else threads.push(comment);
+    }
+    return { project: project.name, configured: true, figmaFileKey, threads };
   }
 
   function docPlatform(docId) {
@@ -1434,6 +1497,7 @@ export function createMcpStore({
   return {
     projects,
     listProjects,
+    listFigmaComments,
     listTree,
     listCanvasBounds,
     getFlowNotes,

@@ -1810,7 +1810,7 @@ async function exportScreenNode(node, currentPath, scale) {
     constraint: { type: "SCALE", value: scale }
   }));
   if (!mobileOnly && exportProfile.cssDuringScreenshot) {
-    context.readNativeCss = createNativeCssReader(node, profile, screenshot);
+    context.readNativeCss = createNativeCssReader(node, profile, screenshot, "off", context.generatedCssMode);
   }
   const screenshotBytes = await screenshot;
   phaseStart = Date.now();
@@ -2024,7 +2024,7 @@ figma.ui.onmessage = async (msg) => {
     if (activeRunId || typeof msg.runId !== "string" || !msg.runId) return;
     activeRunId = msg.runId;
     const startedAt = Date.now();
-    exportProfile = { engineRevision:'platform-export-v1', generatedCssMode:msg.generatedCssMode === "use" ? "use" : msg.generatedCssMode === "verify" ? "verify" : "off", screens:[], componentMetadataCache:new Map(), circleSvgCache:new Map(), imageContext:{originalImageCache:new Map()}, boundIconState:{reuse:true,variables:new Map(),outputs:new Map()} };
+    exportProfile = { cssDuringScreenshot:msg.cssDuringScreenshot === true, engineRevision:'platform-export-v1', generatedCssMode:msg.generatedCssMode === "use" ? "use" : msg.generatedCssMode === "verify" ? "verify" : "off", screens:[], componentMetadataCache:new Map(), circleSvgCache:new Map(), imageContext:{originalImageCache:new Map()}, boundIconState:{reuse:true,variables:new Map(),outputs:new Map()} };
     try {
     const platform = msg.platform ?? "web";
     if (!["web", "android", "ios", "mobile", "all"].includes(platform)) throw new Error("Invalid export platform.");

@@ -166,6 +166,9 @@
     .search-item p { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.4; }
 
     main.detail { overflow: auto; padding: 20px 24px; min-height: 0; }
+    .figma-thread { margin-bottom: 12px; }
+    .figma-thread p { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .figma-thread-meta { color: var(--muted); }
     .empty-state {
       max-width: 560px; margin: 48px auto; text-align: center; padding: 32px;
       background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
@@ -339,6 +342,11 @@
       pointer-events: none;
     }
     .canvas-toolbar > * { pointer-events: auto; }
+    .canvas-toolbar > [role=status] {
+      padding: 5px 11px; border-radius: 999px; background: var(--surface);
+      border: 1px solid var(--border); box-shadow: var(--shadow);
+      font-size: 12px; color: var(--muted);
+    }
     .canvas-bar-group {
       display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px;
       background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
@@ -405,6 +413,202 @@
       padding: 4px 10px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border);
       font-size: 11px; color: var(--muted); pointer-events: none; white-space: nowrap;
     }
+    .canvas-regions, .canvas-pins {
+      position: absolute; inset: 0; pointer-events: none; overflow: visible;
+    }
+    .canvas-comment-region {
+      position: absolute; pointer-events: none; border-radius: 6px;
+      border: 2px dashed rgba(37, 99, 235, 0.42); background: rgba(37, 99, 235, 0.06);
+      transition: border-color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
+    }
+    .canvas-comment-region.resolved {
+      border-color: rgba(100, 116, 139, 0.38); background: rgba(100, 116, 139, 0.05); opacity: 0;
+    }
+    .canvas-comment-region.resolved.resolved-focus { opacity: 0.78; }
+    .canvas-comment-region.highlighted, .canvas-comment-region.active {
+      opacity: 1; border-style: solid; border-color: var(--accent);
+      background: rgba(37, 99, 235, 0.13); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+    }
+    .canvas-comment-region.resolved.highlighted, .canvas-comment-region.resolved.active {
+      opacity: 1; border-style: solid; border-color: #64748b; background: rgba(100, 116, 139, 0.14); box-shadow: 0 0 0 2px rgba(100, 116, 139, 0.16);
+    }
+    button.canvas-comment-pin {
+      position: absolute; pointer-events: auto;
+      transform: translate(-10%, -95%) scale(var(--canvas-inv-zoom, 1));
+      transform-origin: 10% 95%;
+      min-width: 28px; height: 28px; padding: 0 7px;
+      border-radius: 14px 14px 14px 3px; border: 2px solid #ffffff;
+      background: #2563eb; color: #ffffff;
+      font-family: var(--sans); font-size: 11px; font-weight: 700; line-height: 1;
+      display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.32); cursor: pointer; z-index: 1;
+      white-space: nowrap;
+      transition: transform 0.1s ease, background 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
+    }
+    button.canvas-comment-pin:hover, button.canvas-comment-pin.highlighted {
+      background: #1d4ed8; color: #ffffff; border-color: #ffffff;
+      transform: translate(-10%, -95%) scale(calc(var(--canvas-inv-zoom, 1) * 1.14));
+      box-shadow: 0 6px 16px rgba(37, 99, 235, 0.42);
+      z-index: 50;
+    }
+    button.canvas-comment-pin.active {
+      background: #1d4ed8; color: #ffffff; border-color: #ffffff;
+      transform: translate(-10%, -95%) scale(calc(var(--canvas-inv-zoom, 1) * 1.18));
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.32), 0 6px 18px rgba(15, 23, 42, 0.4);
+      z-index: 60;
+    }
+    button.canvas-comment-pin.resolved {
+      background: #64748b; color: #ffffff; border-color: #ffffff; opacity: 0.82;
+    }
+    button.canvas-comment-pin.resolved:hover, button.canvas-comment-pin.resolved.highlighted, button.canvas-comment-pin.resolved.active {
+      background: #475569; color: #ffffff; border-color: #ffffff; opacity: 1;
+    }
+    .canvas-comment-pin-replies {
+      font-size: 9.5px; font-weight: 600; opacity: 0.88;
+      padding-left: 3px; border-left: 1px solid rgba(255, 255, 255, 0.4);
+    }
+    .canvas-shell.comments-drawer-open .canvas-toolbar { right: 372px; }
+    .canvas-comments-sidebar {
+      position: absolute; top: 0; right: 0; bottom: 0; z-index: 30;
+      width: min(360px, 100%);
+      display: flex; flex-direction: column;
+      background: var(--surface); color: var(--text);
+      border-left: 1px solid var(--border);
+      box-shadow: -8px 0 28px rgba(15, 23, 42, 0.14);
+      user-select: text; overflow: hidden;
+    }
+    .canvas-comments-sidebar[hidden] { display: none; }
+    .canvas-comments-sidebar-head {
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 12px 14px; border-bottom: 1px solid var(--border);
+      background: var(--surface); flex-shrink: 0;
+    }
+    .canvas-comments-sidebar-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .canvas-comments-sidebar-top h3 {
+      margin: 0; font-size: 14px; font-weight: 700;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .canvas-comments-toggle {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-weight: 600; white-space: nowrap;
+    }
+    .canvas-comments-toggle .toggle-track {
+      width: 26px; height: 15px; border-radius: 999px;
+      background: var(--border); position: relative; display: inline-block;
+      transition: background 0.14s ease; flex-shrink: 0;
+    }
+    .canvas-comments-toggle .toggle-thumb {
+      width: 11px; height: 11px; border-radius: 50%; background: #ffffff;
+      position: absolute; top: 2px; left: 2px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+      transition: transform 0.14s ease;
+    }
+    .canvas-comments-toggle[aria-checked="true"] .toggle-track { background: var(--accent); }
+    .canvas-comments-toggle[aria-checked="true"] .toggle-thumb { transform: translateX(11px); }
+    .canvas-comments-tabs {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
+      padding: 3px; border-radius: 8px; background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+    .canvas-comments-tabs button {
+      border: 1px solid transparent; background: transparent; color: var(--muted);
+      padding: 4px 6px; font-size: 11.5px; font-weight: 600; border-radius: 6px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .canvas-comments-tabs button:hover { color: var(--text); border-color: transparent; }
+    .canvas-comments-tabs button.active {
+      background: var(--surface); color: var(--accent-text);
+      border-color: var(--border); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+    .canvas-comments-sidebar-controls {
+      display: flex; align-items: center; gap: 6px;
+    }
+    .canvas-comments-sidebar-controls input[type="search"] {
+      flex: 1; min-width: 0; padding: 5px 8px; font-size: 12px; border-radius: 7px;
+    }
+    .canvas-comments-sidebar-close {
+      border: 0; background: transparent; color: var(--muted); cursor: pointer;
+      padding: 2px 6px; border-radius: 6px; font-size: 16px; line-height: 1;
+    }
+    .canvas-comments-sidebar-close:hover { background: var(--surface-2); color: var(--text); }
+    .canvas-comments-note {
+      padding: 7px 14px; font-size: 11.5px; color: var(--muted);
+      background: var(--surface-2); border-bottom: 1px solid var(--border); flex-shrink: 0;
+    }
+    .canvas-comments-list {
+      flex: 1; min-height: 0; overflow-y: auto; padding: 8px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .canvas-comment-item {
+      border: 1px solid var(--border); border-left: 3px solid transparent;
+      border-radius: 10px; background: var(--surface); padding: 10px 12px;
+      cursor: pointer; transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+    }
+    .canvas-comment-item:hover {
+      border-color: var(--accent); background: var(--surface-2);
+    }
+    .canvas-comment-item.active {
+      border-color: var(--accent); border-left-color: var(--accent);
+      background: var(--surface); box-shadow: 0 4px 14px rgba(37, 99, 235, 0.12);
+      cursor: default;
+    }
+    .canvas-comment-item-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      margin-bottom: 3px;
+    }
+    .canvas-comment-item-title {
+      display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+    }
+    .canvas-comment-item-title strong { font-size: 13px; }
+    .canvas-comment-target {
+      font-size: 11.5px; color: var(--muted); margin-bottom: 5px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .canvas-comment-msg {
+      margin: 4px 0 0; font-size: 13px; line-height: 1.48;
+      white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .canvas-comment-item:not(.active) .canvas-comment-msg {
+      display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .canvas-comment-item-summary {
+      margin-top: 6px; font-size: 11.5px; font-weight: 600; color: var(--accent-text);
+    }
+    .canvas-comment-replies {
+      margin: 10px 0 0; padding: 10px 0 0 11px; list-style: none;
+      border-top: 1px solid var(--border); border-left: 2px solid var(--border);
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .canvas-comment-item-actions {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .canvas-comment-item-actions button { padding: 3px 8px; font-size: 12px; border-radius: 6px; }
+    .canvas-comment-item-actions a { color: var(--accent-text); font-weight: 500; text-decoration: none; }
+    .canvas-comment-item-actions a:hover { text-decoration: underline; }
+    .canvas-comments-empty {
+      padding: 28px 16px; text-align: center; color: var(--muted); font-size: 13px;
+    }
+    .figma-status-pill {
+      display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+      font-size: 11px; font-weight: 600;
+    }
+    .figma-status-pill.open { background: var(--accent-soft); color: var(--accent-text); }
+    .figma-status-pill.resolved { background: var(--surface-2); color: var(--muted); }
+    .figma-thread { margin-bottom: 12px; }
+    .figma-thread-head {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; margin-bottom: 6px;
+    }
+    .figma-thread-head h2 { margin: 0; font-size: 15px; display: inline-flex; align-items: center; gap: 6px; }
+    .figma-thread-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+    .figma-thread-actions button { padding: 3px 9px; font-size: 12px; border-radius: 6px; }
+    .figma-thread-meta { font-size: 12px; color: var(--muted); }
+    .figma-thread p { white-space: pre-wrap; margin: 6px 0; }
 
     @media (max-width: 860px) {
       .workspace { grid-template-columns: 1fr; grid-template-rows: 42vh 1fr; }
@@ -441,6 +645,7 @@
       <button id="tab-screens" type="button" class="active">Screens</button>
       <button id="tab-canvas" type="button">Canvas</button>
       <button id="tab-ds" type="button">Design System</button>
+      <button id="tab-figma-comments" type="button">Comments</button>
       <button id="tab-srs" type="button">SRS</button>
     </div>
   </header>
@@ -503,8 +708,26 @@
       srsBlobUrls: [],
       boundsCache: new Map(),
       imageCache: new Map(),
+      figmaCommentsCache: new Map(),
+      figmaCommentStatus: 'all',
+      canvasCommentsEnabled: true,
+      canvasCommentFilter: 'open',
+      canvasCommentsDrawerOpen: true,
       canvas: { epoch: 0 }
     };
+    try {
+      const legacyMode = localStorage.getItem('fhk-canvas-comments');
+      if (legacyMode === 'off') state.canvasCommentsEnabled = false;
+      else if (['open', 'resolved', 'all'].includes(legacyMode)) state.canvasCommentFilter = legacyMode;
+      const savedEnabled = localStorage.getItem('fhk-canvas-comments-enabled');
+      if (savedEnabled === '0') state.canvasCommentsEnabled = false;
+      else if (savedEnabled === '1') state.canvasCommentsEnabled = true;
+      const savedFilter = localStorage.getItem('fhk-canvas-comments-filter');
+      if (['open', 'resolved', 'all'].includes(savedFilter)) state.canvasCommentFilter = savedFilter;
+      const savedDrawer = localStorage.getItem('fhk-canvas-comments-drawer');
+      if (savedDrawer === '0') state.canvasCommentsDrawerOpen = false;
+      else if (savedDrawer === '1') state.canvasCommentsDrawerOpen = true;
+    } catch {}
 
     const $ = id => document.getElementById(id);
     function toast(msg) {
@@ -1012,6 +1235,7 @@
       $('tab-screens').classList.toggle('active', tab === 'screens');
       $('tab-canvas').classList.toggle('active', tab === 'canvas');
       $('tab-ds').classList.toggle('active', tab === 'ds');
+      $('tab-figma-comments').classList.toggle('active', tab === 'figma-comments');
       $('tab-srs').classList.toggle('active', tab === 'srs');
       $('detail').classList.toggle('canvas-active', tab === 'canvas');
       $('detail').classList.toggle('split-view', tab === 'ds' || tab === 'srs');
@@ -1284,6 +1508,155 @@
       }
     }
 
+    function normalizeNodeId(value) {
+      const raw = String(value || '').trim();
+      return /^\d+-\d+$/.test(raw) ? raw.replace('-', ':') : raw;
+    }
+
+    function figmaNodeUrl(fileKey, nodeId) {
+      if (!fileKey) return '';
+      const base = `https://www.figma.com/design/${encodeURIComponent(fileKey)}`;
+      const normalized = normalizeNodeId(nodeId);
+      if (!normalized) return base;
+      return `${base}?node-id=${encodeURIComponent(normalized.replace(':', '-'))}`;
+    }
+
+    function computeCommentRegionBox(pinX, pinY, position) {
+      const w = Number(position?.region_width);
+      const h = Number(position?.region_height);
+      if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
+      const corner = String(position?.comment_pin_corner || 'bottom-right').toLowerCase();
+      const left = corner.includes('left') ? pinX : pinX - w;
+      const top = corner.includes('top') ? pinY : pinY - h;
+      return { left, top, width: w, height: h };
+    }
+
+    function findTreeNodeById(nodeId) {
+      const target = normalizeNodeId(nodeId);
+      if (!target) return null;
+      return (state.tree?.nodes || []).find(n => n.exists !== false && normalizeNodeId(n.nodeId) === target) || null;
+    }
+
+    async function fetchFigmaComments(project, { force = false } = {}) {
+      if (!project) return null;
+      if (!force && state.figmaCommentsCache.has(project)) {
+        return state.figmaCommentsCache.get(project);
+      }
+      const data = await apiJson(`/api/figma/comments?project=${encodeURIComponent(project)}`);
+      state.figmaCommentsCache.set(project, data);
+      return data;
+    }
+
+    function openCanvasForComment(thread) {
+      const targetNode = findTreeNodeById(thread?.position?.node_id);
+      if (!targetNode) return;
+      const nodes = state.tree?.nodes || [];
+      let scope = null;
+      if (targetNode.hasSpec) {
+        scope = nodes.find(n => n.documentId === targetNode.documentId && n.path === targetNode.path.slice(0, targetNode.path.lastIndexOf('/'))) || targetNode;
+      } else {
+        scope = targetNode;
+      }
+      state.canvasCommentsEnabled = true;
+      if (thread.resolvedAt) {
+        if (state.canvasCommentFilter === 'open') state.canvasCommentFilter = 'resolved';
+      } else {
+        if (state.canvasCommentFilter === 'resolved') state.canvasCommentFilter = 'open';
+      }
+      state.canvasCommentsDrawerOpen = true;
+      try {
+        localStorage.setItem('fhk-canvas-comments-enabled', '1');
+        localStorage.setItem('fhk-canvas-comments-filter', state.canvasCommentFilter);
+        localStorage.setItem('fhk-canvas-comments-drawer', '1');
+      } catch {}
+      return openCanvas(scope, { focusThreadId: thread.id });
+    }
+
+    async function loadFigmaComments({ force = false } = {}) {
+      const project = state.project;
+      const panel = document.createElement('section');
+      $('detail').replaceChildren(panel);
+      panel.textContent = project ? 'Loading Figma comments…' : 'Select a project to view Figma comments.';
+      if (!project) return;
+
+      try {
+        const data = await fetchFigmaComments(project, { force });
+        if (!panel.isConnected || state.mainTab !== 'figma-comments') return;
+        if (data.supported === false) {
+          panel.textContent = 'Update the MCP server to view Figma comments.';
+          return;
+        }
+        if (!data.configured) {
+          panel.textContent = 'Figma comments are disabled for this project. Set figmaFileKey in the MCP config to enable them.';
+          return;
+        }
+
+        const totalCount = data.threads.length;
+        const resolvedCount = data.threads.filter(t => Boolean(t.resolvedAt)).length;
+        const openCount = totalCount - resolvedCount;
+
+        panel.innerHTML = `
+          <div class="detail-header">
+            <h1>Figma comments</h1>
+            <label>Status
+              <select id="figma-comment-status">
+                <option value="all">All threads (${totalCount})</option>
+                <option value="open">Open (${openCount})</option>
+                <option value="resolved">Resolved (${resolvedCount})</option>
+              </select>
+            </label>
+            <button id="figma-comments-refresh" type="button">Refresh</button>
+            <a href="https://www.figma.com/design/${escapeHtml(encodeURIComponent(data.figmaFileKey))}" target="_blank" rel="noopener noreferrer">Open in Figma</a>
+          </div>
+          <div id="figma-thread-list"></div>`;
+        const filter = $('figma-comment-status');
+        filter.value = state.figmaCommentStatus || 'all';
+        const renderComment = comment => {
+          const date = comment.createdAt ? new Date(comment.createdAt).toLocaleString() : '';
+          const metadata = [comment.author || 'Unknown author', date].filter(Boolean).join(' · ');
+          return `<div class="figma-thread-meta">${escapeHtml(metadata)}</div><p>${escapeHtml(comment.message)}</p>`;
+        };
+        const render = () => {
+          state.figmaCommentStatus = filter.value;
+          const threads = data.threads.filter(thread => filter.value === 'all' || Boolean(thread.resolvedAt) === (filter.value === 'resolved'));
+          const listEl = $('figma-thread-list');
+          listEl.innerHTML = threads.map(thread => {
+            const targetNode = findTreeNodeById(thread.position?.node_id);
+            const isResolved = Boolean(thread.resolvedAt);
+            const nodeHref = figmaNodeUrl(data.figmaFileKey, thread.position?.node_id);
+            return `
+            <article class="card figma-thread">
+              <div class="figma-thread-head">
+                <h2>
+                  <span>${thread.orderId ? `Thread #${escapeHtml(thread.orderId)}` : 'Thread'}</span>
+                  <span class="figma-status-pill ${isResolved ? 'resolved' : 'open'}">${isResolved ? 'Resolved' : 'Open'}</span>
+                </h2>
+                <div class="figma-thread-actions">
+                  ${targetNode ? `<span class="meta-code">${escapeHtml(targetNode.name)}</span>` : ''}
+                  ${targetNode ? `<button type="button" data-show-canvas-thread="${escapeHtml(thread.id)}">Show on Canvas</button>` : ''}
+                  ${nodeHref ? `<a href="${escapeHtml(nodeHref)}" target="_blank" rel="noopener noreferrer">Open in Figma</a>` : ''}
+                </div>
+              </div>
+              ${renderComment(thread)}
+              ${thread.replies.length ? `<ul>${thread.replies.map(reply => `<li>${renderComment(reply)}</li>`).join('')}</ul>` : ''}
+            </article>`;
+          }).join('') || '<p>No Figma threads match this filter.</p>';
+          listEl.querySelectorAll('[data-show-canvas-thread]').forEach(btn => {
+            btn.onclick = () => {
+              const tid = btn.getAttribute('data-show-canvas-thread');
+              const match = data.threads.find(t => String(t.id) === tid);
+              if (match) openCanvasForComment(match);
+            };
+          });
+        };
+        filter.onchange = render;
+        $('figma-comments-refresh').onclick = () => loadFigmaComments({ force: true });
+        render();
+      } catch (error) {
+        panel.textContent = `Could not load Figma comments. ${error.message}`;
+      }
+    }
+
     function clearSrsBlobs() {
       for (const u of state.srsBlobUrls) URL.revokeObjectURL(u);
       state.srsBlobUrls = [];
@@ -1487,7 +1860,7 @@
       return openCanvas(scope || node);
     }
 
-    async function openCanvas(scope) {
+    async function openCanvas(scope, options = {}) {
       setMainTab('canvas');
       const epoch = ++state.canvas.epoch;
       const project = state.project;
@@ -1495,11 +1868,24 @@
       const nodes = (state.tree?.nodes || []).filter(n => n.exists !== false);
       const frames = nodes.filter(n => n.hasSpec && (!scope ||
         (n.documentId === scope.documentId && (n.path === scope.path || n.path.startsWith(scope.path + '/')))));
-      detail.innerHTML = '<div class="canvas-shell"><div class="canvas-viewport" aria-label="Design canvas"><div class="canvas-world"></div></div><div class="canvas-toolbar"><div class="canvas-bar-group"><select aria-label="Canvas scope"></select><button type="button" aria-label="Zoom out">−</button><button type="button" aria-label="Zoom in">+</button><button type="button">Fit</button><button type="button">Reset layout</button></div><span role="status"></span></div></div>';
+      detail.innerHTML = '<div class="canvas-shell"><div class="canvas-viewport" aria-label="Design canvas"><div class="canvas-world"></div></div><div class="canvas-toolbar"><div class="canvas-bar-group"><select aria-label="Canvas scope"></select><button type="button" aria-label="Zoom out">−</button><button type="button" aria-label="Zoom in">+</button><button type="button">Fit</button><button type="button">Reset layout</button></div><div class="canvas-bar-group canvas-comments-bar" hidden><button type="button" class="canvas-comments-toggle" role="switch" aria-checked="true" data-comments-toggle><span class="toggle-track"><span class="toggle-thumb"></span></span><span>Comments</span></button><select aria-label="Canvas comments"></select><button type="button" data-comments-drawer-toggle>Sidebar</button><button type="button" data-comments-refresh aria-label="Refresh comments" title="Refresh Figma comments">↻</button></div><span role="status"></span></div><aside class="canvas-comments-sidebar" aria-label="Canvas comments sidebar" hidden><div class="canvas-comments-sidebar-head"><div class="canvas-comments-sidebar-top"><h3>Comments <span class="pill" data-comments-count>0</span></h3><div style="display:inline-flex;align-items:center;gap:4px"><button type="button" data-sidebar-refresh aria-label="Refresh comments" title="Refresh Figma comments" style="padding:3px 7px;font-size:12px">↻</button><button type="button" class="canvas-comments-sidebar-close" aria-label="Close comments sidebar">×</button></div></div><div class="canvas-comments-tabs" role="tablist" aria-label="Comment status filter"><button type="button" role="tab" data-comment-filter="open">Open (0)</button><button type="button" role="tab" data-comment-filter="resolved">Resolved (0)</button><button type="button" role="tab" data-comment-filter="all">All (0)</button></div><div class="canvas-comments-sidebar-controls"><input type="search" data-comments-search placeholder="Search comments…" aria-label="Search canvas comments"></div></div><div class="canvas-comments-note" data-comments-note hidden></div><div class="canvas-comments-list" data-comments-list></div></aside></div>';
       const viewport = detail.querySelector('.canvas-viewport');
       const world = detail.querySelector('.canvas-world');
       const status = detail.querySelector('[role=status]');
       const select = detail.querySelector('[aria-label="Canvas scope"]');
+      const commentsBar = detail.querySelector('.canvas-comments-bar');
+      const commentsToggleBtn = detail.querySelector('[data-comments-toggle]');
+      const commentsSelect = detail.querySelector('[aria-label="Canvas comments"]');
+      const commentsDrawerToggle = detail.querySelector('[data-comments-drawer-toggle]');
+      const commentsRefreshBtn = detail.querySelector('[data-comments-refresh]');
+      const commentsSidebar = detail.querySelector('.canvas-comments-sidebar');
+      const sidebarCountEl = commentsSidebar.querySelector('[data-comments-count]');
+      const sidebarRefreshBtn = commentsSidebar.querySelector('[data-sidebar-refresh]');
+      const sidebarCloseBtn = commentsSidebar.querySelector('.canvas-comments-sidebar-close');
+      const sidebarSearchInput = commentsSidebar.querySelector('[data-comments-search]');
+      const sidebarFilterBtns = [...commentsSidebar.querySelectorAll('[data-comment-filter]')];
+      const sidebarNoteEl = commentsSidebar.querySelector('[data-comments-note]');
+      const sidebarListEl = commentsSidebar.querySelector('[data-comments-list]');
       renderCanvasBackground();
       const scopes = nodes.filter(n => !n.hasSpec && (n.childCount > 0 || ['SECTION','PAGE'].includes(n.nodeType)));
       select.add(new Option('All exported sections', ''));
@@ -1544,7 +1930,7 @@
       const groups = new Map(), cards = [];
       const getGroup = (documentId, parent, native) => {
         const key = JSON.stringify([documentId, parent, native]);
-        if (!groups.has(key)) groups.set(key, {nodes:[], decorations:[], parent, documentId});
+        if (!groups.has(key)) groups.set(key, {nodes:[], decorations:[], parent, documentId, native});
         return groups.get(key);
       };
       const pagePath = path => path.split('/').slice(0, 2).join('/');
@@ -1577,12 +1963,24 @@
       try { offsets = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
       let maxX = 1, maxY = 1, left = 0, top = 0, rowHeight = 0;
       const place = (el,x,y,w,h) => Object.assign(el.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
-      function drag(el, handle, key, x, y) {
+      const frameDragListeners = new Map();
+      const getCurrentOffset = key => {
+        const offset = offsets[key];
+        return {
+          x: Number.isFinite(offset?.x) ? offset.x : 0,
+          y: Number.isFinite(offset?.y) ? offset.y : 0
+        };
+      };
+      function drag(el, handle, key, x, y, onMove = null) {
         const offset = offsets[key];
         let dx = Number.isFinite(offset?.x) ? offset.x : 0;
         let dy = Number.isFinite(offset?.y) ? offset.y : 0;
-        const paint = () => { el.style.left = x+dx+'px'; el.style.top = y+dy+'px'; };
-        paint();
+        const paintEl = () => {
+          el.style.left = x+dx+'px';
+          el.style.top = y+dy+'px';
+          if (onMove) onMove(dx, dy);
+        };
+        paintEl();
         handle.onpointerdown = event => {
           if (event.button !== 0 || space) return;
           event.stopPropagation();
@@ -1593,7 +1991,7 @@
             if (!moved && Math.hypot(move.clientX - startX, move.clientY - startY) <= 3) return;
             moved = true;
             el.classList.add('dragging');
-            dx = oldX+(move.clientX-startX)/zoom; dy = oldY+(move.clientY-startY)/zoom; paint(); schedule();
+            dx = oldX+(move.clientX-startX)/zoom; dy = oldY+(move.clientY-startY)/zoom; paintEl(); schedule();
           };
           handle.onlostpointercapture = () => {
             handle.onpointermove = null;
@@ -1631,6 +2029,8 @@
             }).catch(() => {}).finally(() => { pending--; schedule(); });
         }
       }
+      const nodeByDocPath = new Map(nodes.map(n => [lookup(n.documentId, n.path), n]));
+      const commentAnchors = new Map();
       let fallback = 0, hasContent = false;
       for (const [key, group] of groups) {
         const positioned = group.nodes.map(node => {
@@ -1655,8 +2055,10 @@
         head.textContent = nodes.find(n => n.documentId === group.documentId && n.path === group.parent)?.name || group.parent.split('/').at(-1);
         section.append(head);
         world.append(section);
-        place(section,left,top,width,height);
-        drag(section,head,'section:'+key,left,top);
+        const secLeft = left, secTop = top;
+        const sectionKey = 'section:' + key;
+        place(section,secLeft,secTop,width,height);
+        drag(section,head,sectionKey,secLeft,secTop);
         entries.sort((a,b) => {
           if (Boolean(a.section) !== Boolean(b.section)) return a.section ? -1 : 1;
           for (let i = 0; i < Math.min(a.order.length,b.order.length); i++) {
@@ -1666,6 +2068,33 @@
           return a.order.length-b.order.length;
         });
         head.style.zIndex = String(entries.length + 1);
+        const regionLayer = document.createElement('div');
+        regionLayer.className = 'canvas-regions';
+        regionLayer.style.zIndex = String(entries.length + 2);
+        const pinLayer = document.createElement('div');
+        pinLayer.className = 'canvas-pins';
+        pinLayer.style.zIndex = String(entries.length + 3);
+
+        if (group.native) {
+          const groupPageNode = nodeByDocPath.get(lookup(group.documentId, pagePath(group.parent)));
+          if (groupPageNode?.nodeId && !commentAnchors.has(normalizeNodeId(groupPageNode.nodeId))) {
+            commentAnchors.set(normalizeNodeId(groupPageNode.nodeId), {
+              kind: 'page',
+              node: groupPageNode,
+              section,
+              sectionKey,
+              secLeft,
+              secTop,
+              regionLayer,
+              pinLayer,
+              baseX: -minX + 50,
+              baseY: -minY + 80,
+              width,
+              height
+            });
+          }
+        }
+
         for (const [index, {node,x,y,width:w,height:h,section: sectionPath,layer}] of entries.entries()) {
           if (!node) {
             const el = document.createElement(layer ? 'img' : 'div');
@@ -1678,9 +2107,29 @@
             } else if (sectionPath !== group.parent) {
               el.textContent = nodes.find(n => n.documentId === group.documentId && n.path === sectionPath)?.name || '';
             }
-            place(el,x-minX+50,y-minY+80,w,h);
+            const localX = x-minX+50, localY = y-minY+80;
+            place(el,localX,localY,w,h);
             el.style.zIndex = String(index);
             section.append(el);
+            if (!layer && sectionPath) {
+              const secNode = nodeByDocPath.get(lookup(group.documentId, sectionPath));
+              if (secNode?.nodeId) {
+                commentAnchors.set(normalizeNodeId(secNode.nodeId), {
+                  kind: 'section',
+                  node: secNode,
+                  section,
+                  sectionKey,
+                  secLeft,
+                  secTop,
+                  regionLayer,
+                  pinLayer,
+                  baseX: localX,
+                  baseY: localY,
+                  width: w,
+                  height: h
+                });
+              }
+            }
             continue;
           }
           const card = document.createElement('button');
@@ -1696,26 +2145,65 @@
           section.append(card);
           card.onclick = event => { if (event.detail === 0) selectNode(node); };
           card.ondblclick = () => selectNode(node);
-          place(card,x-minX+50,y-minY+80,w,h);
-          drag(card,card,'frame:'+node.documentId+':'+node.path,x-minX+50,y-minY+80);
+          const localX = x-minX+50, localY = y-minY+80;
+          const frameKey = 'frame:'+node.documentId+':'+node.path;
+          const listeners = [];
+          frameDragListeners.set(frameKey, listeners);
+          place(card,localX,localY,w,h);
+          drag(card,card,frameKey,localX,localY,(dx, dy) => {
+            for (const fn of listeners) fn(dx, dy);
+          });
+          if (node.nodeId) {
+            commentAnchors.set(normalizeNodeId(node.nodeId), {
+              kind: 'frame',
+              node,
+              card,
+              frameKey,
+              section,
+              sectionKey,
+              secLeft,
+              secTop,
+              regionLayer,
+              pinLayer,
+              baseX: localX,
+              baseY: localY,
+              width: w,
+              height: h
+            });
+          }
           cards.push({node,card});
         }
+        section.append(regionLayer, pinLayer);
         maxX = Math.max(maxX,left+width); maxY = Math.max(maxY,top+height);
         left+=width+140; rowHeight=Math.max(rowHeight,height);
       }
       if (!hasContent) { status.textContent = 'No exported canvas content in this scope.'; return; }
-      const paint = () => { world.style.transform = `translate(${panX}px,${panY}px) scale(${zoom})`; schedule(); };
+      const baseStatusText = fallback ? `${fallback} screens have estimated positions` : 'Double-click a screen to open details';
+      const paint = () => {
+        world.style.transform = `translate(${panX}px,${panY}px) scale(${zoom})`;
+        world.style.setProperty('--canvas-inv-zoom', String(1 / zoom));
+        schedule();
+      };
       const fit = () => { zoom = Math.max(0.015, Math.min(0.35,(viewport.clientWidth-60)/maxX,(viewport.clientHeight-100)/maxY)); panX=30; panY=68; paint(); };
       const zoomAt = (factor,x,y) => {
         const next = Math.max(0.015, Math.min(2, zoom*factor));
         panX=x-(x-panX)*next/zoom; panY=y-(y-panY)*next/zoom; zoom=next; paint();
       };
-      const buttons = detail.querySelectorAll('.canvas-toolbar button');
+      const centerWorldPoint = (worldX, worldY, minZoom = 0.55) => {
+        zoom = Math.max(zoom, Math.min(1.2, minZoom));
+        const drawerW = !commentsSidebar.hidden ? commentsSidebar.getBoundingClientRect().width : 0;
+        const usableW = Math.max(240, viewport.clientWidth - drawerW);
+        panX = usableW / 2 - worldX * zoom;
+        panY = viewport.clientHeight / 2 - worldY * zoom;
+        paint();
+      };
+      const buttons = detail.querySelectorAll('.canvas-toolbar > .canvas-bar-group:first-child button');
       buttons[0].onclick = () => zoomAt(0.8,viewport.clientWidth/2,viewport.clientHeight/2);
       buttons[1].onclick = () => zoomAt(1.25,viewport.clientWidth/2,viewport.clientHeight/2);
       buttons[2].onclick = fit;
       buttons[3].onclick = () => { try { localStorage.removeItem(storageKey); } catch {} openCanvas(scope); };
       viewport.onwheel = event => {
+        if (event.target.closest('.canvas-comments-sidebar')) return;
         event.preventDefault();
         const r = viewport.getBoundingClientRect();
         if (event.ctrlKey || event.metaKey) zoomAt(Math.exp(-event.deltaY/240),event.clientX-r.left,event.clientY-r.top);
@@ -1723,7 +2211,340 @@
       };
       viewport.tabIndex = 0;
       const shell = viewport.parentElement;
+
+      let activeCommentId = null;
+      let visiblePins = [];
+      let commentsData = null;
+      let sidebarSearchQuery = '';
+
+      function formatCommentMeta(c) {
+        const date = c.createdAt ? new Date(c.createdAt).toLocaleString() : '';
+        return [c.author || 'Unknown author', date].filter(Boolean).join(' · ');
+      }
+
+      function syncSidebarVisibility() {
+        const configured = Boolean(commentsData && commentsData.supported !== false && commentsData.configured);
+        const enabled = configured && Boolean(state.canvasCommentsEnabled);
+        const show = enabled && Boolean(state.canvasCommentsDrawerOpen);
+        commentsToggleBtn.setAttribute('aria-checked', String(enabled));
+        commentsToggleBtn.classList.toggle('active', enabled);
+        commentsSelect.hidden = !enabled;
+        commentsDrawerToggle.hidden = !enabled;
+        commentsRefreshBtn.hidden = !enabled;
+        commentsSidebar.hidden = !show;
+        shell.classList.toggle('comments-drawer-open', show);
+        commentsDrawerToggle.classList.toggle('active', show);
+        commentsDrawerToggle.setAttribute('aria-pressed', String(show));
+      }
+
+      function setActiveComment(threadId, { scrollList = false, panCanvas = false } = {}) {
+        activeCommentId = threadId == null ? null : String(threadId);
+        let activeEntry = null;
+        for (const item of visiblePins) {
+          const isMatch = activeCommentId !== null && String(item.thread.id) === activeCommentId;
+          item.pinEl.classList.toggle('active', isMatch);
+          item.regionEl?.classList.toggle('active', isMatch);
+          if (isMatch) activeEntry = item;
+        }
+        renderSidebarItems();
+        if (activeEntry) {
+          if (!state.canvasCommentsDrawerOpen) {
+            state.canvasCommentsDrawerOpen = true;
+            try { localStorage.setItem('fhk-canvas-comments-drawer', '1'); } catch {}
+            syncSidebarVisibility();
+          }
+          if (panCanvas) {
+            const secOff = getCurrentOffset(activeEntry.anchor.sectionKey);
+            const frameOff = activeEntry.anchor.frameKey ? getCurrentOffset(activeEntry.anchor.frameKey) : { x: 0, y: 0 };
+            const worldX = activeEntry.anchor.secLeft + secOff.x + activeEntry.localPinX + frameOff.x;
+            const worldY = activeEntry.anchor.secTop + secOff.y + activeEntry.localPinY + frameOff.y;
+            centerWorldPoint(worldX, worldY, 0.55);
+          }
+          if (scrollList) {
+            const cardEl = sidebarListEl.querySelector(`[data-sidebar-thread-id="${CSS.escape(activeCommentId)}"]`);
+            cardEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          }
+        }
+      }
+
+      function renderSidebarItems() {
+        sidebarCountEl.textContent = String(visiblePins.length);
+        if (!visiblePins.length) {
+          sidebarListEl.innerHTML = `<div class="canvas-comments-empty">${sidebarSearchQuery ? 'No comments match your search.' : 'No comments on this canvas for the selected filter.'}</div>`;
+          return;
+        }
+        const frag = document.createDocumentFragment();
+        for (const entry of visiblePins) {
+          const { thread, anchor } = entry;
+          const tid = String(thread.id);
+          const isActive = activeCommentId === tid;
+          const isResolved = Boolean(thread.resolvedAt);
+          const replyCount = thread.replies?.length || 0;
+          const figmaHref = figmaNodeUrl(commentsData?.figmaFileKey, thread.position?.node_id);
+
+          const itemEl = document.createElement('article');
+          itemEl.className = 'canvas-comment-item' + (isActive ? ' active' : '');
+          itemEl.dataset.sidebarThreadId = tid;
+          itemEl.innerHTML = `
+            <div class="canvas-comment-item-head">
+              <div class="canvas-comment-item-title">
+                <strong>${thread.orderId ? `#${escapeHtml(thread.orderId)}` : 'Thread'}</strong>
+                <span class="figma-status-pill ${isResolved ? 'resolved' : 'open'}">${isResolved ? 'Resolved' : 'Open'}</span>
+              </div>
+              ${!isActive && replyCount ? `<span class="meta-code">${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}</span>` : ''}
+            </div>
+            <div class="canvas-comment-target" title="${escapeHtml(anchor.node.name)}">${escapeHtml(anchor.node.name)}</div>
+            <div class="figma-thread-meta">${escapeHtml(formatCommentMeta(thread))}</div>
+            <p class="canvas-comment-msg">${escapeHtml(thread.message)}</p>
+            ${isActive && replyCount ? `<ul class="canvas-comment-replies">${thread.replies.map(reply => `
+              <li>
+                <div class="figma-thread-meta">${escapeHtml(formatCommentMeta(reply))}</div>
+                <p class="canvas-comment-msg">${escapeHtml(reply.message)}</p>
+              </li>`).join('')}</ul>` : ''}
+            ${isActive ? `<div class="canvas-comment-item-actions">
+              <div>${anchor.node.hasSpec ? '<button type="button" data-open-screen>Open screen</button>' : ''}</div>
+              ${figmaHref ? `<a href="${escapeHtml(figmaHref)}" target="_blank" rel="noopener noreferrer">Open in Figma</a>` : ''}
+            </div>` : ''}
+          `;
+          itemEl.onpointerenter = () => {
+            entry.pinEl.classList.add('highlighted');
+            entry.regionEl?.classList.add('highlighted');
+          };
+          itemEl.onpointerleave = () => {
+            entry.pinEl.classList.remove('highlighted');
+            entry.regionEl?.classList.remove('highlighted');
+          };
+          itemEl.onclick = e => {
+            if (e.target.closest('a, button')) return;
+            setActiveComment(tid, { panCanvas: true, scrollList: false });
+          };
+          const openScreenBtn = itemEl.querySelector('[data-open-screen]');
+          if (openScreenBtn) openScreenBtn.onclick = () => selectNode(anchor.node);
+          frag.append(itemEl);
+        }
+        sidebarListEl.replaceChildren(frag);
+      }
+
+      function renderCanvasComments(data, { focusThreadId = null } = {}) {
+        commentsData = data;
+        for (const el of world.querySelectorAll('.canvas-regions, .canvas-pins')) el.replaceChildren();
+        for (const listeners of frameDragListeners.values()) listeners.length = 0;
+        visiblePins = [];
+
+        if (!data || data.supported === false || !data.configured) {
+          commentsBar.hidden = true;
+          syncSidebarVisibility();
+          status.textContent = baseStatusText;
+          return;
+        }
+
+        const matchedAll = [];
+        for (const thread of data.threads || []) {
+          const pos = thread.position;
+          if (!pos?.node_id) continue;
+          const anchor = commentAnchors.get(normalizeNodeId(pos.node_id));
+          if (!anchor) continue;
+          const hasOffset = pos.node_offset && Number.isFinite(pos.node_offset.x) && Number.isFinite(pos.node_offset.y);
+          const ox = hasOffset ? pos.node_offset.x : Math.max(16, anchor.width - 28);
+          const oy = hasOffset ? pos.node_offset.y : 28;
+          const localPinX = anchor.baseX + ox;
+          const localPinY = anchor.baseY + oy;
+          if (anchor.kind === 'page' && (localPinX < -200 || localPinY < -200 || localPinX > anchor.width + 200 || localPinY > anchor.height + 200)) {
+            continue;
+          }
+          matchedAll.push({ thread, anchor, localPinX, localPinY });
+        }
+        const matchedOpenCount = matchedAll.filter(m => !m.thread.resolvedAt).length;
+        const matchedResolvedCount = matchedAll.length - matchedOpenCount;
+        const matchedAllCount = matchedAll.length;
+
+        commentsBar.hidden = false;
+        commentsSelect.replaceChildren(
+          new Option(`Open (${matchedOpenCount})`, 'open'),
+          new Option(`Resolved (${matchedResolvedCount})`, 'resolved'),
+          new Option(`All (${matchedAllCount})`, 'all')
+        );
+        commentsSelect.value = state.canvasCommentFilter;
+
+        const filterLabels = {
+          open: `Open (${matchedOpenCount})`,
+          resolved: `Resolved (${matchedResolvedCount})`,
+          all: `All (${matchedAllCount})`
+        };
+        for (const btn of sidebarFilterBtns) {
+          const val = btn.getAttribute('data-comment-filter');
+          btn.textContent = filterLabels[val] || val;
+          const active = val === state.canvasCommentFilter;
+          btn.classList.toggle('active', active);
+          btn.setAttribute('aria-selected', String(active));
+        }
+
+        const enabled = Boolean(state.canvasCommentsEnabled);
+        const mode = state.canvasCommentFilter;
+        const q = sidebarSearchQuery.trim().toLowerCase();
+        const filtered = !enabled
+          ? []
+          : matchedAll.filter(m => {
+            if (mode === 'open' && m.thread.resolvedAt) return false;
+            if (mode === 'resolved' && !m.thread.resolvedAt) return false;
+            if (!q) return true;
+            const hay = [
+              m.thread.orderId ? `#${m.thread.orderId}` : '',
+              m.thread.author || '',
+              m.thread.message || '',
+              m.anchor.node.name || '',
+              ...(m.thread.replies || []).map(r => `${r.author || ''} ${r.message || ''}`)
+            ].join(' ').toLowerCase();
+            return hay.includes(q);
+          });
+
+        for (const item of filtered) {
+          const { thread, anchor, localPinX, localPinY } = item;
+          const isResolved = Boolean(thread.resolvedAt);
+          const regionBox = computeCommentRegionBox(localPinX, localPinY, thread.position);
+          let regionEl = null;
+          if (regionBox) {
+            regionEl = document.createElement('div');
+            regionEl.className = 'canvas-comment-region'
+              + (isResolved ? ' resolved' : '')
+              + (isResolved && mode === 'resolved' ? ' resolved-focus' : '');
+            place(regionEl, regionBox.left, regionBox.top, regionBox.width, regionBox.height);
+            anchor.regionLayer.append(regionEl);
+          }
+
+          const pinEl = document.createElement('button');
+          pinEl.type = 'button';
+          pinEl.className = 'canvas-comment-pin' + (isResolved ? ' resolved' : '');
+          const label = thread.orderId ? `#${thread.orderId}` : (thread.author ? thread.author.slice(0, 1).toUpperCase() : '•');
+          const replyCount = thread.replies?.length || 0;
+          pinEl.innerHTML = replyCount
+            ? `<span>${escapeHtml(label)}</span><span class="canvas-comment-pin-replies">+${replyCount}</span>`
+            : `<span>${escapeHtml(label)}</span>`;
+          const preview = String(thread.message || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+          pinEl.title = `${thread.orderId ? `#${thread.orderId} · ` : ''}${thread.author || 'Unknown'}: ${preview}`;
+          pinEl.setAttribute('aria-label', `${thread.orderId ? `Thread #${thread.orderId}` : 'Comment thread'} (${isResolved ? 'Resolved' : 'Open'}) on ${anchor.node.name}`);
+          pinEl.dataset.threadId = String(thread.id);
+
+          const applyPos = (dx = 0, dy = 0) => {
+            pinEl.style.left = (localPinX + dx) + 'px';
+            pinEl.style.top = (localPinY + dy) + 'px';
+            if (regionEl && regionBox) {
+              regionEl.style.left = (regionBox.left + dx) + 'px';
+              regionEl.style.top = (regionBox.top + dy) + 'px';
+            }
+          };
+          const initOff = anchor.frameKey ? getCurrentOffset(anchor.frameKey) : { x: 0, y: 0 };
+          applyPos(initOff.x, initOff.y);
+          if (anchor.frameKey) {
+            frameDragListeners.get(anchor.frameKey)?.push(applyPos);
+          }
+
+          const entry = { thread, anchor, localPinX, localPinY, pinEl, regionEl };
+          pinEl.onpointerenter = () => regionEl?.classList.add('highlighted');
+          pinEl.onpointerleave = () => regionEl?.classList.remove('highlighted');
+          pinEl.onpointerdown = e => e.stopPropagation();
+          pinEl.onclick = e => {
+            e.stopPropagation();
+            if (activeCommentId === String(thread.id) && state.canvasCommentsDrawerOpen) {
+              setActiveComment(null);
+            } else {
+              setActiveComment(thread.id, { scrollList: true, panCanvas: false });
+            }
+          };
+          anchor.pinLayer.append(pinEl);
+          visiblePins.push(entry);
+        }
+
+        const totalInMode = !enabled ? 0
+          : mode === 'open'
+            ? (data.threads || []).filter(t => !t.resolvedAt).length
+            : mode === 'resolved'
+              ? (data.threads || []).filter(t => Boolean(t.resolvedAt)).length
+              : (data.threads || []).length;
+        const matchedInMode = matchedAll.filter(m => mode === 'all' || Boolean(m.thread.resolvedAt) === (mode === 'resolved')).length;
+        const missingCount = Math.max(0, totalInMode - matchedInMode);
+        if (!scope && enabled && missingCount > 0) {
+          sidebarNoteEl.textContent = `${missingCount} ${mode === 'all' ? '' : mode + ' '}thread${missingCount === 1 ? '' : 's'} not in current export (view in Comments tab).`;
+          sidebarNoteEl.hidden = false;
+        } else {
+          sidebarNoteEl.hidden = true;
+        }
+
+        if (!enabled) {
+          status.textContent = baseStatusText;
+        } else {
+          const pinNote = `${visiblePins.length} ${mode === 'all' ? '' : mode + ' '}comment pin${visiblePins.length === 1 ? '' : 's'} on canvas`;
+          status.textContent = `${pinNote} · ${baseStatusText}`;
+        }
+
+        syncSidebarVisibility();
+        if (focusThreadId != null) {
+          const hit = visiblePins.find(p => String(p.thread.id) === String(focusThreadId));
+          if (hit) setActiveComment(hit.thread.id, { panCanvas: true, scrollList: true });
+          else renderSidebarItems();
+        } else if (activeCommentId && visiblePins.some(p => String(p.thread.id) === activeCommentId)) {
+          setActiveComment(activeCommentId, { panCanvas: false, scrollList: false });
+        } else {
+          activeCommentId = null;
+          renderSidebarItems();
+        }
+      }
+
+      const applyCommentFilter = nextFilter => {
+        if (!['open', 'resolved', 'all'].includes(nextFilter)) return;
+        state.canvasCommentFilter = nextFilter;
+        state.canvasCommentsEnabled = true;
+        try {
+          localStorage.setItem('fhk-canvas-comments-filter', state.canvasCommentFilter);
+          localStorage.setItem('fhk-canvas-comments-enabled', '1');
+        } catch {}
+        renderCanvasComments(commentsData);
+      };
+      commentsToggleBtn.onclick = () => {
+        state.canvasCommentsEnabled = !state.canvasCommentsEnabled;
+        try { localStorage.setItem('fhk-canvas-comments-enabled', state.canvasCommentsEnabled ? '1' : '0'); } catch {}
+        renderCanvasComments(commentsData);
+      };
+      commentsSelect.onchange = () => applyCommentFilter(commentsSelect.value);
+      for (const btn of sidebarFilterBtns) {
+        btn.onclick = () => applyCommentFilter(btn.getAttribute('data-comment-filter'));
+      }
+      sidebarSearchInput.oninput = () => {
+        sidebarSearchQuery = sidebarSearchInput.value;
+        renderCanvasComments(commentsData);
+      };
+      commentsDrawerToggle.onclick = () => {
+        state.canvasCommentsDrawerOpen = !state.canvasCommentsDrawerOpen;
+        try { localStorage.setItem('fhk-canvas-comments-drawer', state.canvasCommentsDrawerOpen ? '1' : '0'); } catch {}
+        syncSidebarVisibility();
+      };
+      sidebarCloseBtn.onclick = () => {
+        state.canvasCommentsDrawerOpen = false;
+        try { localStorage.setItem('fhk-canvas-comments-drawer', '0'); } catch {}
+        syncSidebarVisibility();
+      };
+      const doRefreshComments = async () => {
+        commentsRefreshBtn.disabled = true;
+        sidebarRefreshBtn.disabled = true;
+        try {
+          const fresh = await fetchFigmaComments(project, { force: true });
+          if (live()) renderCanvasComments(fresh);
+        } catch (err) {
+          toast(`Could not refresh comments: ${err.message}`);
+        } finally {
+          commentsRefreshBtn.disabled = false;
+          sidebarRefreshBtn.disabled = false;
+        }
+      };
+      commentsRefreshBtn.onclick = doRefreshComments;
+      sidebarRefreshBtn.onclick = doRefreshComments;
+
       shell.onkeydown = event => {
+        if (event.key === 'Escape' && activeCommentId) {
+          event.preventDefault();
+          setActiveComment(null);
+          return;
+        }
         if (event.code === 'Space' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName)) {
           event.preventDefault();
           space = true;
@@ -1732,15 +2553,21 @@
       shell.onkeyup = () => { space = false; };
       viewport.onblur = () => { space = false; };
       viewport.onpointerdown = event => {
-        if (event.button !== 0 || (!space && event.target.closest('.canvas-frame, .canvas-sec-head'))) return;
+        if (event.button !== 0 || (!space && event.target.closest('.canvas-frame, .canvas-sec-head, .canvas-comment-pin, .canvas-comments-sidebar'))) return;
+        if (activeCommentId && !event.target.closest('.canvas-comments-sidebar')) setActiveComment(null);
         viewport.focus();
         viewport.classList.add('panning');
         viewport.setPointerCapture(event.pointerId);
         viewport.onpointermove = move => { panX+=move.movementX; panY+=move.movementY; paint(); };
         viewport.onlostpointercapture = () => { viewport.onpointermove = null; viewport.classList.remove('panning'); };
       };
-      status.textContent = fallback ? `${fallback} screens have estimated positions` : 'Double-click a screen to open details';
+      status.textContent = baseStatusText;
       fit();
+
+      const loadedComments = await fetchFigmaComments(project).catch(() => null);
+      if (live()) {
+        renderCanvasComments(loadedComments, { focusThreadId: options.focusThreadId ?? null });
+      }
     }
 
     $('project-select').onchange = async e => {
@@ -1752,6 +2579,7 @@
       state.srsSummary = null;
       state.srsSelected = null;
       state.srsSearchResults = null;
+      if (state.mainTab === 'figma-comments') loadFigmaComments();
       await loadTree();
       if (state.mainTab === 'srs') loadSrs();
       else if (state.mainTab === 'ds') loadDesignSystem();
@@ -1817,6 +2645,10 @@
       loadSrs().catch(err => {
         $('detail').innerHTML = `<div class="empty-state"><h3>Failed to load SRS</h3><p style="color:var(--muted)">${escapeHtml(err.message)}</p></div>`;
       });
+    };
+    $('tab-figma-comments').onclick = () => {
+      setMainTab('figma-comments');
+      loadFigmaComments();
     };
     $('lightbox').onclick = () => $('lightbox').close();
 

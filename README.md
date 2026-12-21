@@ -121,6 +121,7 @@ Developers who only need to read already-exported specs and assets from a shared
 - `get_srs_section` — read a normalized SRS section markdown file, `INDEX.md`, or `COMMENTS.md` by id, filename, index number, or title substring (`project`, `section`, `max_chars`).
 - `get_srs_asset` — read an embedded SRS diagram or image referenced in an SRS section from `assets/` (`project`, `asset`, `mode`, `include_base64`).
 - `search_srs` — search text across normalized SRS sections, `INDEX.md`, and `COMMENTS.md` (`project`, `query`, `limit`).
+- `list_figma_comments` — read all Figma threads and replies for a configured project, including resolved threads (`project`).
 
 ### 3. Visual browser (`figma-handoff browse`)
 
@@ -139,6 +140,25 @@ exported bounds when available. Sections are packed in the viewer. Zoom with
 Ctrl/Cmd + scroll, drag the background to pan, and double-click a screen for its
 details. Drag a title to adjust the layout locally, or use **Reset layout** to
 clear those adjustments.
+
+The **Comments** tab fetches Figma discussions for the selected project. It shows all threads by default, with **Open** and **Resolved** filters. Use **Refresh** to fetch the latest discussions or **Open in Figma** to continue the conversation there.
+
+On **Canvas**, turn **Comments** on or off in the toolbar. Filter by **Open**, **Resolved** or **All**, then search the sidebar to narrow both the list and the pins. Select a thread to focus its pin and region, or select a pin to read replies in the sidebar. Use **Show on Canvas** from the Comments tab for threads with a matching location. Threads outside the current export remain available in the Comments tab.
+
+Browse and the MCP tool `list_figma_comments` read discussions directly from Figma. Refresh comments without running a design sync.
+
+Enable Figma comments per project by setting `figmaFileKey` to the file or branch key in `mcp.json`. Use a Figma personal access token with the `file_comments:read` scope and access to the configured files.
+
+```json
+{
+  "figmaTokenFile": "figma.token",
+  "projects": {
+    "web": { "dir": "./export", "figmaFileKey": "YOUR_FIGMA_FILE_KEY" }
+  }
+}
+```
+
+Store the token alone in the token file, with access restricted to the account running MCP or local Browse. Relative paths resolve from `mcp.json`. For local use, you can omit `figmaTokenFile` and set `FIGMA_API_KEY` in the process environment. Run `figma-handoff browse --config ./mcp.json` locally, or configure the MCP host for SSH Browse. Readers authorized for a project with `figmaFileKey` can read its discussions through the shared Figma credential.
 
 ### 4. Server admin setup & key management
 
@@ -185,7 +205,7 @@ clear those adjustments.
 - Project registry: `~/.config/figma-export/projects.json` (outside your repositories).
 - Export data: your selected project/output directory, not the npm installation directory or a cloud server.
 - `export-manifest.json`: maps document/node IDs to stable folders, preserving paths after renames.
-- `.export-checkpoint.json`: stores the screen design hash and output file hashes.
+- `.export-checkpoint.json`: stores the screen design hash, per-property-group hashes (`groups`, for `snapshot_changed` diagnostics), and output file hashes.
 
 An unchanged screen is skipped only if its output files remain intact. Missing/modified output triggers another export. **Re-export all** bypasses skipping within the selected scope. Section notes are uploaded separately. Existing legacy root configs remain supported. Keep manifests/checkpoints when reusing an output folder.
 
@@ -235,7 +255,9 @@ macOS may request Accessibility permission for the hosting terminal and Automati
 2. Open the updated plugin in the target Figma file, select **Save to project** and enable **Allow CLI sync/export**.
 3. From another terminal inside the registered project, run `figma-handoff sync` (or `figma-handoff sync --select`).
 
-Sync sends one explicit request to the paired plugin. It exports all pages except Trash at 2× with incremental skipping, then prints checked/saved/skipped counts. The bridge and plugin must remain running. Permission is remembered locally for each file/project after the first explicit opt-in; disabling the checkbox revokes both the current pairing and remembered permission. Only one active document may pair with a bridge. A second sync is rejected while one is queued/running. Failed/disconnected syncs are reported; no export is triggered by merely opening the plugin. Ctrl+C only stops the CLI waiting, not a running Figma export. Runtime timeout is 15 minutes. Automated protocol tests cover pairing, dispatch and completion; verify the real Figma workflow before publishing.
+Use `--css-warmup` with `sync` or `export` to prefetch native CSS during screenshot rendering. The bridge adds nine property hashes to existing matching checkpoints as it checks them. When comparable snapshots differ, inspect `changed_groups` to see which properties changed.
+
+Sync sends one explicit request to the paired plugin. It exports all pages except Trash at 2× with incremental skipping, then prints checked/saved/skipped counts. The bridge and plugin must remain running. Permission is remembered locally for each file/project after the first explicit opt-in; disabling the checkbox revokes both the current pairing and remembered permission. Only one active document may pair with a bridge. A second sync is rejected while one is queued/running. Failed/disconnected syncs are reported; no export is triggered by merely opening the plugin. Ctrl+C only stops the CLI waiting, not a running Figma export. There is no default wall-clock timeout (large files may run for hours); set `FIGMA_EXPORT_TIMEOUT_MINUTES` (1–1440) only when a script must bound the wait. Automated protocol tests cover pairing, dispatch and completion; verify the real Figma workflow before publishing.
 
 
 ```sh
@@ -529,9 +551,10 @@ mismatched file keys are always rejected. Unchecking CLI permission still blocks
 export even when a URL mapping exists.
 
 Only one job runs at a time. A delayed heartbeat during an active job does not
-immediately abort the CLI; overall job timeout remains 15 minutes. Completion
-messages retry after transient connection failures. Ctrl+C stops waiting and any
-bridge owned by that command; an export already running inside Figma may continue.
+immediately abort the CLI; there is no default overall job timeout (optional
+`FIGMA_EXPORT_TIMEOUT_MINUTES`). Completion messages retry after transient
+connection failures. Ctrl+C stops waiting and any bridge owned by that command;
+an export already running inside Figma may continue.
 The existing sync command continues to export all pages. These changes require
 the updated CLI and local plugin and have not been published to npm.
 

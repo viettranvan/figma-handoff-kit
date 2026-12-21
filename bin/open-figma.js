@@ -262,6 +262,77 @@ export async function launchPluginViaCdp(send, {
   return pluginFrame;
 }
 
+export function isFigmaLoginUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  return /^https:\/\/(?:www\.)?figma\.com\/login(?:[/?#]|$)/i.test(rawUrl.trim());
+}
+
+export function inspectCdpTargetsForAuth(targets, fileKey) {
+  const list = Array.isArray(targets) ? targets : [];
+  const pages = list.filter(t => t?.type === 'page' && typeof t.url === 'string');
+  const fileMatch = pages.find(t => t.url.includes(fileKey));
+  if (fileMatch) {
+    if (isFigmaLoginUrl(fileMatch.url)) return { status: 'logged_out', reason: 'login-url' };
+    return { status: 'tab_found', target: fileMatch };
+  }
+  if (pages.some(t => isFigmaLoginUrl(t.url))) {
+    return { status: 'login_tab_visible', reason: 'login-page-open' };
+  }
+  return { status: 'waiting' };
+}
+
+export function buildCdpPageReadinessExpression(expectedUserId = '') {
+  const expectedJson = JSON.stringify(String(expectedUserId || ''));
+  return `(() => {
+    const href = location.href || '';
+    if (/^https:\\/\\/(?:www\\.)?figma\\.com\\/login(?:[/?#]|$)/i.test(href)) {
+      return { loggedOut: true, reason: 'login-url' };
+    }
+    if (document.querySelector('form input[name="email"], form input[type="password"]')) {
+      return { loggedOut: true, reason: 'login-form' };
+    }
+    const actualUserId = String(window.INITIAL_OPTIONS?.user_data?.id || '');
+    const actualEmail = String(window.INITIAL_OPTIONS?.user_data?.email || '');
+    const expected = ${expectedJson};
+    if (document.readyState === 'complete' && !actualUserId && document.querySelector('[data-testid="login-button"], a[href^="/login"]')) {
+      return { loggedOut: true, reason: 'login-cta' };
+    }
+    if (expected && actualUserId && actualUserId !== expected) {
+      return { wrongAccount: true, expectedUserId: expected, actualUserId, actualEmail };
+    }
+    if (document.readyState === 'complete' && Boolean(document.querySelector('canvas'))) {
+      return { ready: true, userId: actualUserId };
+    }
+    return { loading: true };
+  })()`;
+}
+
+export async function assertFigmaTabReadyViaCdp(send, {
+  expectedUserId = '',
+  timeoutMs = 45000,
+  pollIntervalMs = 500,
+  wait = sleep
+} = {}) {
+  const readyDeadline = Date.now() + timeoutMs;
+  while (Date.now() < readyDeadline) {
+    const ready = await send('Runtime.evaluate', {
+      expression: buildCdpPageReadinessExpression(expectedUserId),
+      returnByValue: true
+    }).catch(() => null);
+    const v = ready?.result?.value;
+    if (v?.loggedOut) {
+      throw new Error(`Figma account is logged out (${v.reason}). Sign in to Figma Desktop before running sync.`);
+    }
+    if (v?.wrongAccount) {
+      const who = v.actualEmail ? `${v.actualEmail} (${v.actualUserId})` : v.actualUserId;
+      throw new Error(`Figma is signed in as ${who} instead of configured account ${v.expectedUserId}; the target account may be logged out. Sign in again in Figma Desktop before running sync.`);
+    }
+    if (v?.ready) return v;
+    await wait(pollIntervalMs);
+  }
+  return { loading: true };
+}
+
 async function openFigmaLinux(figmaUrl, { cdpPort = DEFAULT_CDP_PORT, userId = '' } = {}) {
   if (!existsSync(FIGMA_LINUX_BIN)) {
     throw new Error(`Figma Linux binary not found at ${FIGMA_LINUX_BIN}.`);
@@ -275,11 +346,26 @@ async function openFigmaLinux(figmaUrl, { cdpPort = DEFAULT_CDP_PORT, userId = '
   child.unref();
 
   const deadline = Date.now() + 45000;
+  let loginSeenAt = null;
   let targetPage = null;
   while (Date.now() < deadline) {
     const targets = await listCdpTargets(cdpPort);
-    targetPage = targets?.find(t => t.type === 'page' && t.url && t.url.includes(fileKey));
-    if (targetPage?.webSocketDebuggerUrl) break;
+    const probe = inspectCdpTargetsForAuth(targets, fileKey);
+    if (probe.status === 'logged_out') {
+      throw new Error(`Figma account is logged out (${probe.reason}). Sign in to Figma Desktop before running sync.`);
+    }
+    if (probe.status === 'tab_found' && probe.target?.webSocketDebuggerUrl) {
+      targetPage = probe.target;
+      break;
+    }
+    if (probe.status === 'login_tab_visible') {
+      loginSeenAt ??= Date.now();
+      if (Date.now() - loginSeenAt >= 4000) {
+        throw new Error('Figma account is logged out (login page detected). Sign in to Figma Desktop before running sync.');
+      }
+    } else {
+      loginSeenAt = null;
+    }
     await sleep(500);
   }
   if (!targetPage?.webSocketDebuggerUrl) {
@@ -288,15 +374,7 @@ async function openFigmaLinux(figmaUrl, { cdpPort = DEFAULT_CDP_PORT, userId = '
 
   const cdp = await cdpSession(targetPage.webSocketDebuggerUrl);
   try {
-    const readyDeadline = Date.now() + 45000;
-    while (Date.now() < readyDeadline) {
-      const ready = await cdp.send('Runtime.evaluate', {
-        expression: 'document.readyState === "complete" && Boolean(document.querySelector("canvas"))',
-        returnByValue: true
-      }).catch(() => null);
-      if (ready?.result?.value) break;
-      await sleep(500);
-    }
+    await assertFigmaTabReadyViaCdp(cdp.send, { expectedUserId: userId });
     const pluginFrame = await launchPluginViaCdp(cdp.send, { initialDelayMs: wasRunning ? 0 : 3000 });
 
     const bridgePort = Number(process.env.FIGMA_EXPORT_PORT || 3055);

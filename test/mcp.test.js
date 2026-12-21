@@ -339,10 +339,10 @@ test('MCP JSON-RPC handler and CLI stdio process work end-to-end without polluti
     // Protocol unit checks on handler directly
     const store = createMcpStore({ projects: loadMcpProjects({ dirs: [`sap=${sapOut}`] }), cacheDir });
     const { handleMessage } = createMcpHandler(store, { version: '0.2.6' });
-    assert.equal(handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
-    assert.equal(handleMessage({ jsonrpc: '2.0', id: 1, method: 'unknown' }).error.code, -32601);
-    assert.equal(handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'nope' } }).error.code, -32602);
-    const errCall = handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_frame', arguments: { path_or_id: '999:999' } } });
+    assert.equal(await handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
+    assert.equal((await handleMessage({ jsonrpc: '2.0', id: 1, method: 'unknown' })).error.code, -32601);
+    assert.equal((await handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'nope' } })).error.code, -32602);
+    const errCall = await handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_frame', arguments: { path_or_id: '999:999' } } });
     assert.equal(errCall.result.isError, true);
 
     // Help verification
@@ -395,7 +395,8 @@ test('MCP JSON-RPC handler and CLI stdio process work end-to-end without polluti
     assert.equal(stderr, '');
     assert.equal(lines.length, 4);
     assert.equal(lines[0].result.protocolVersion, '2025-03-26');
-    assert.equal(lines[1].result.tools.length, 12);
+    assert.equal(lines[1].result.tools.length, 13);
+    assert.ok(lines[1].result.tools.some(t => t.name === 'list_figma_comments'));
     assert.ok(lines[1].result.tools.some(t => t.name === 'get_asset'));
     assert.ok(lines[1].result.tools.some(t => t.name === 'list_srs'));
     assert.equal(JSON.parse(lines[2].result.content[0].text)[0].name, 'sap');
@@ -552,7 +553,7 @@ test('MCP get_asset lists manifest, returns SVG text and raster images, and enfo
 
     // 7. JSON-RPC handler formats list, SVG (metadata + raw SVG text), and PNG (metadata + image block)
     const { handleMessage } = createMcpHandler(store, { version: '0.2.8' });
-    const rpcSvg = handleMessage({
+    const rpcSvg = await handleMessage({
       jsonrpc: '2.0',
       id: 10,
       method: 'tools/call',
@@ -563,7 +564,7 @@ test('MCP get_asset lists manifest, returns SVG text and raster images, and enfo
     assert.equal(JSON.parse(rpcSvg.result.content[0].text).filename, 'assets/logo_10_3.svg');
     assert.match(rpcSvg.result.content[1].text, /^<svg /);
 
-    const rpcPng = handleMessage({
+    const rpcPng = await handleMessage({
       jsonrpc: '2.0',
       id: 11,
       method: 'tools/call',

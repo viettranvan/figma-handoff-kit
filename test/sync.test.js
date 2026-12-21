@@ -24,7 +24,9 @@ test('sync requires pairing and dispatches each job once with a completion resul
  assert.equal((await post('/sync/start',{target:{...target,fileKey:'wrong'}})).status,400);
  assert.equal((await post('/sync/start',{target:{...target,nodeId:'bad'}})).status,400);
  assert.equal((await post('/sync/start',{target,platform:'android'})).status,400);
+ assert.match((await post('/sync/start',{cssDuringScreenshot:true})).error,/updated plugin/);
  const start=await post('/sync/start',{target,scale:2,force:true});
+ assert.equal(start.cssDuringScreenshot,undefined);
  assert.deepEqual(start.target,target);assert.equal(start.force,true);assert.equal(start.state,'queued');
  assert.equal((await post('/sync/poll',{...auth,token:'bad'})).status,400);
  assert.equal((await post('/sync/poll',auth)).job.id,start.id);
@@ -35,7 +37,7 @@ test('sync requires pairing and dispatches each job once with a completion resul
  await post('/sync/unpair',auth);
  assert.equal((await post('/sync/start')).status,400);
  assert.equal((await post('/sync/poll',auth)).status,400);
- const local=await post('/sync/pair',{documentId:'local-document',targetExport:true,platformExport:true});
+ const local=await post('/sync/pair',{documentId:'local-document',targetExport:true,platformExport:true,cssWarmup:true});
  assert.equal((await post('/sync/start',{target})).status,400);
  assert.equal((await post('/sync/start',{platform:'invalid'})).status,400);
  const confirmed=await post('/sync/start',{target,allowPairedFile:true,platform:'ios'});
@@ -43,5 +45,11 @@ test('sync requires pairing and dispatches each job once with a completion resul
  assert.equal((await post('/sync/poll',{documentId:'local-document',token:local.token})).job.platform,'ios');
  assert.equal(confirmed.allowPairedFile,true);
  await post('/sync/unpair',{documentId:'local-document',token:local.token});
+ const warmupPair=await post('/sync/pair',{documentId:'web-document',cssWarmup:true});
+ const warmup=await post('/sync/start',{cssDuringScreenshot:true});
+ assert.equal(warmup.state,'queued');
+ assert.equal(warmup.target,undefined);
+ const claimed=await post('/sync/poll',{documentId:'web-document',token:warmupPair.token});
+ assert.equal(claimed.job.cssDuringScreenshot,true);
  }finally{await new Promise(r=>server.close(r));rmSync(output,{recursive:true});}
 });
