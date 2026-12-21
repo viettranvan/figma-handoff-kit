@@ -85,3 +85,49 @@ test('launchPluginViaCdp retries Quick Actions with Escape and bringToFront acro
    /Plugin "Figma Handoff Kit" did not open in Figma\./
  );
 });
+
+test('inspectCdpTargetsForAuth and assertFigmaTabReadyViaCdp fail fast when logged out or on wrong account', async () => {
+ const { inspectCdpTargetsForAuth, assertFigmaTabReadyViaCdp, isFigmaLoginUrl } = await import('../bin/open-figma.js');
+
+ assert.equal(isFigmaLoginUrl('https://www.figma.com/login?redirect_to=%2Fdesign%2Fabc'), true);
+ assert.equal(isFigmaLoginUrl('https://www.figma.com/design/abc/File'), false);
+
+ assert.equal(
+   inspectCdpTargetsForAuth([{ type: 'page', url: 'https://www.figma.com/login?redirect_to=%2Fdesign%2Fabc' }], 'abc').status,
+   'logged_out'
+ );
+ assert.equal(
+   inspectCdpTargetsForAuth([{ type: 'page', url: 'https://www.figma.com/login' }], 'abc').status,
+   'login_tab_visible'
+ );
+ assert.equal(
+   inspectCdpTargetsForAuth([{ type: 'page', url: 'https://www.figma.com/design/abc/File', webSocketDebuggerUrl: 'ws://1' }], 'abc').status,
+   'tab_found'
+ );
+
+ await assert.rejects(
+   () => assertFigmaTabReadyViaCdp(async () => ({ result: { value: { loggedOut: true, reason: 'login-form' } } }), {
+     wait: async () => {}
+   }),
+   /Figma account is logged out \(login-form\)/
+ );
+
+ await assert.rejects(
+   () => assertFigmaTabReadyViaCdp(async () => ({
+     result: {
+       value: {
+         wrongAccount: true,
+         expectedUserId: '1656152034974956560',
+         actualUserId: '1171076688263493527',
+         actualEmail: 'viettranvan2000@gmail.com'
+       }
+     }
+   }), { wait: async () => {} }),
+   /signed in as viettranvan2000@gmail\.com \(1171076688263493527\) instead of configured account 1656152034974956560/
+ );
+
+ const ready = await assertFigmaTabReadyViaCdp(async () => ({
+   result: { value: { ready: true, userId: '1656152034974956560' } }
+ }), { expectedUserId: '1656152034974956560', wait: async () => {} });
+ assert.deepEqual(ready, { ready: true, userId: '1656152034974956560' });
+});

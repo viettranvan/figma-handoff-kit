@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { Script } from 'node:vm';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PassThrough } from 'node:stream';
 import { deflateSync } from 'node:zlib';
 import {
   createBrowseServer,
@@ -13,6 +15,8 @@ import {
   hasSshAlias,
   parseFrameMarkdown
 } from '../bin/browse.js';
+import { serveMcpStream } from '../bin/mcp.js';
+import { createMcpStore, loadMcpProjects } from '../bin/mcp-store.js';
 
 const cli = fileURLToPath(new URL('../bin/figma-export.js', import.meta.url));
 
@@ -224,6 +228,73 @@ test('browse server exposes authenticated read-only endpoints and blocks unautho
   }
 });
 
+test('Browse and MCP return open and resolved Figma threads with replies', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'fhk-comments-'));
+  const { exportDir, srsDir } = seedFixture(dir);
+  const configPath = join(dir, 'mcp.json');
+  writeFileSync(join(dir, 'figma.token'), 'test-figma-token', { mode: 0o600 });
+  writeFileSync(configPath, JSON.stringify({
+    figmaTokenFile: 'figma.token',
+    projects: {
+      web: { dir: exportDir, figmaFileKey: 'File123' },
+      docs: { dir: srsDir }
+    }
+  }));
+  const fetchHttp = globalThis.fetch;
+  const resolvedAt = '2026-12-20T00:00:00Z';
+  const figmaComments = t.mock.fn(async (_url, options) => {
+    assert.equal(options.headers['X-Figma-Token'], 'test-figma-token');
+    assert.equal(options.redirect, 'error');
+    await new Promise(resolve => setImmediate(resolve));
+    return Response.json({ comments: [
+      { id: '3', parent_id: '2', message: 'Customer confirmed SSO.' },
+      { id: '1', message: 'Open design question.' },
+      { id: '2', message: 'Internal decision.', resolved_at: resolvedAt, user: { handle: 'Designer', email: 'private@example.com' } }
+    ] });
+  });
+  t.mock.method(globalThis, 'fetch', (url, options) =>
+    url === 'https://api.figma.com/v1/files/File123/comments' ? figmaComments(url, options) : fetchHttp(url, options));
+
+  const client = createInProcessMcpClient({ configPath });
+  const server = createBrowseServer({ client });
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const headers = { 'X-Browse-Token': server.browseToken };
+    const route = base + '/api/figma/comments';
+    assert.equal((await fetch(route + '?project=web')).status, 401);
+    assert.equal((await fetch(route + '?project=unknown', { headers })).status, 400);
+    const disabled = await fetch(route + '?project=docs', { headers }).then(res => res.json());
+    assert.equal(disabled.configured, false);
+    assert.equal(figmaComments.mock.callCount(), 0);
+
+    const response = await fetch(route + '?project=web', { headers });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const browse = await response.json();
+    assert.deepEqual(browse.threads.map(thread => thread.resolvedAt), [null, resolvedAt]);
+    assert.equal(browse.threads[1].replies[0].message, 'Customer confirmed SSO.');
+    assert.doesNotMatch(JSON.stringify(browse), /private@example.com|test-figma-token/);
+
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let stdout = '';
+    output.on('data', chunk => { stdout += chunk; });
+    const store = createMcpStore({ projects: loadMcpProjects({ configPath, projectFilters: ['web'] }) });
+    const serving = serveMcpStream({ input, output, store });
+    input.end(JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_figma_comments', arguments: { project: 'web' } }
+    }) + '\n');
+    await serving;
+    assert.deepEqual(JSON.parse(JSON.parse(stdout).result.content[0].text), browse);
+    assert.equal(figmaComments.mock.callCount(), 2);
+  } finally {
+    client.close();
+    await new Promise(resolve => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('browse stdio MCP client communicates with spawned MCP process and detects SSH aliases', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'fhk-browse-stdio-'));
   const { exportDir } = seedFixture(dir);
@@ -251,4 +322,54 @@ test('browse stdio MCP client communicates with spawned MCP process and detects 
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /figma-handoff browse/);
   }
+});
+
+test('browse-ui.html script parses cleanly and computes Canvas comment pin and region geometry', () => {
+  const htmlPath = fileURLToPath(new URL('../bin/browse-ui.html', import.meta.url));
+  const html = readFileSync(htmlPath, 'utf8');
+  const scriptMatch = /<script>([\s\S]*)<\/script>/.exec(html);
+  assert.ok(scriptMatch, 'browse-ui.html should contain inline script');
+  const scriptSource = scriptMatch[1].replace('__BROWSE_CONFIG_JSON__', '{"token":"test"}');
+  // Throws SyntaxError if any JS syntax issue was introduced
+  assert.doesNotThrow(() => new Script(scriptSource));
+
+  assert.match(html, /aria-label="Canvas comments"/);
+  assert.match(html, /data-comments-toggle/);
+  assert.match(html, /data-comment-filter="open"/);
+  assert.match(html, /data-comment-filter="resolved"/);
+  assert.match(html, /data-comment-filter="all"/);
+  assert.match(html, /canvas-comment-pin/);
+  assert.match(html, /canvas-comment-region/);
+  assert.match(html, /canvas-comments-sidebar/);
+  assert.match(html, /canvas-comments-list/);
+  assert.match(html, /Search canvas comments/);
+  assert.match(html, /Show on Canvas/);
+
+  // Extract and execute the pure helper functions directly
+  const helperBlock = /function normalizeNodeId[\s\S]*?function computeCommentRegionBox[\s\S]*?\n    \}/.exec(scriptSource);
+  assert.ok(helperBlock, 'comment pin geometry helpers should exist');
+  const helpers = new Function(`${helperBlock[0]}; return { normalizeNodeId, figmaNodeUrl, computeCommentRegionBox };`)();
+
+  assert.equal(helpers.normalizeNodeId('123-456'), '123:456');
+  assert.equal(helpers.normalizeNodeId('123:456'), '123:456');
+  assert.equal(helpers.figmaNodeUrl('FileKey', '11372:186292'), 'https://www.figma.com/design/FileKey?node-id=11372-186292');
+  assert.equal(helpers.figmaNodeUrl('FileKey', ''), 'https://www.figma.com/design/FileKey');
+
+  assert.equal(helpers.computeCommentRegionBox(100, 200, { node_id: '1:2' }), null);
+  assert.deepEqual(
+    helpers.computeCommentRegionBox(1196, 808.625, { region_width: 396, region_height: 667, comment_pin_corner: 'bottom-right' }),
+    { left: 800, top: 141.625, width: 396, height: 667 }
+  );
+  assert.deepEqual(
+    helpers.computeCommentRegionBox(100, 200, { region_width: 40, region_height: 60, comment_pin_corner: 'bottom-left' }),
+    { left: 100, top: 140, width: 40, height: 60 }
+  );
+  assert.deepEqual(
+    helpers.computeCommentRegionBox(100, 200, { region_width: 40, region_height: 60, comment_pin_corner: 'top-right' }),
+    { left: 60, top: 200, width: 40, height: 60 }
+  );
+  assert.deepEqual(
+    helpers.computeCommentRegionBox(100, 200, { region_width: 40, region_height: 60, comment_pin_corner: 'top-left' }),
+    { left: 100, top: 200, width: 40, height: 60 }
+  );
 });

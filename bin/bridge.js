@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, realpathSync, lstatSync, readdirSync, rmSync, mkdtempSync } from 'node:fs';
 import { resolve, relative, dirname, basename, isAbsolute, sep } from 'node:path';
 import { randomUUID, randomBytes, createHash, timingSafeEqual } from 'node:crypto';
+import { SNAPSHOT_GROUP_VERSION, computeSnapshotGroupHashes, diffSnapshotGroups } from './snapshot-groups.js';
 const hash = data => createHash('sha256').update(data).digest('hex');
 const sanitize = name => { const value = String(name).replace(/[\\/*?:"<>|]/g, '_').trim(); if (['', '.', '..'].includes(value)) return 'unnamed'; let prefix = ''; for (const char of value) { if (Buffer.byteLength(prefix + char) > 120) return prefix + '--' + hash(value).slice(0, 12); prefix += char; } return value; };
 const load = (path, fallback) => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : fallback;
@@ -227,6 +228,19 @@ export function createBridge({ output, projectId, root, bridgeToken = randomByte
   let queue = Promise.resolve();
   let session = null;
   let job = null;
+  const checkedGroups = new Map();
+  const groupKey = (dest, canvas, contentHash) => `${dest}\0${canvas ? 'canvas' : 'screen'}\0${contentHash}`;
+  function rememberGroups(dest, canvas, contentHash, groups) {
+    if (!groups || !contentHash) return;
+    const key = groupKey(dest, canvas, contentHash);
+    checkedGroups.delete(key);
+    checkedGroups.set(key, groups);
+    if (checkedGroups.size > 2048) checkedGroups.delete(checkedGroups.keys().next().value);
+  }
+  function resolveGroups(dest, canvas, contentHash, snapshot) {
+    if (typeof snapshot === 'string') return computeSnapshotGroupHashes(snapshot);
+    return contentHash ? checkedGroups.get(groupKey(dest, canvas, contentHash)) ?? null : null;
+  }
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
     const send = (status, value) => { res.writeHead(status); res.end(JSON.stringify(value)); };
@@ -246,7 +260,7 @@ export function createBridge({ output, projectId, root, bridgeToken = randomByte
       if (!authenticated) {
         return send(200, { status: 'ok', runtime: 'node', protocol_version: 1, auth_required: true, authenticated: false });
       }
-      return send(200, { status: 'ok', exports_dir: output, project_id: projectId, project_name: basename(root), project_root: root, runtime: 'node', protocol_version: 1, capabilities: ['target-export-v1', 'platform-export-v1'], auth_required: true, authenticated: true });
+      return send(200, { status: 'ok', exports_dir: output, project_id: projectId, project_name: basename(root), project_root: root, runtime: 'node', protocol_version: 1, capabilities: ['target-export-v1', 'platform-export-v1', 'css-warmup-v1'], auth_required: true, authenticated: true });
     }
     if (!authenticated) return send(401, { error: 'Unauthorized: bridge token required' });
     if (req.method === 'GET' && req.url === '/sync/status') return send(200, { job, connected: !!session && Date.now() - session.seen < 10000, fileKey: session?.fileKey || null, documentId: session?.documentId || null, engineRevision: session?.engineRevision || null });
@@ -266,13 +280,14 @@ export function createBridge({ output, projectId, root, bridgeToken = randomByte
           const platform = payload.platform ?? 'web';
           if (!['web', 'android', 'ios', 'mobile', 'all'].includes(platform)) throw new Error('Invalid export platform');
           if (platform !== 'web' && !session.platformExport) throw new Error('Reopen the updated plugin to use platform export.');
+          if (payload.cssDuringScreenshot === true && !session.cssWarmup) throw new Error('Reopen the updated plugin to use CSS warmup.');
           if (payload.target) {
             if (session.fileKey && payload.target.fileKey !== session.fileKey) throw new Error('Requested Figma file is not paired. Reopen the updated plugin in that file and enable CLI sync/export.');
             if (!session.fileKey && !payload.allowPairedFile) throw new Error('Figma does not expose this file key. Verify the paired file, then use --paired-file explicitly.');
             if (!/^\d+:\d+$/.test(payload.target.nodeId) || ![1,2,3].includes(payload.scale || 2)) throw new Error('Invalid target node or scale');
             if (!session.targetExport) throw new Error('Plugin needs target-export-v1; reopen the updated local plugin.');
           }
-          job = { id: randomUUID(), state:'queued', ...(platform !== 'web' ? {platform} : {}), documentId:session.documentId, createdAt:Date.now(), ...(payload.target ? {target:payload.target,scale:payload.scale || 2,force:!!payload.force,allowPairedFile:!session.fileKey && !!payload.allowPairedFile} : {}) };
+          job = { id: randomUUID(), state:'queued', ...(payload.cssDuringScreenshot === true ? {cssDuringScreenshot:true} : {}), ...(platform !== 'web' ? {platform} : {}), documentId:session.documentId, createdAt:Date.now(), ...(payload.target ? {target:payload.target,scale:payload.scale || 2,force:!!payload.force,allowPairedFile:!session.fileKey && !!payload.allowPairedFile} : {}) };
           return send(200, job);
         }
         if (req.url === '/sync/pair') {
@@ -284,7 +299,7 @@ export function createBridge({ output, projectId, root, bridgeToken = randomByte
               : 'Another Figma document is paired; disable it first.');
           }
           if (job && ['queued','running'].includes(job.state)) { job.state='error'; job.error='Plugin session was replaced; retry export.'; }
-          session = { documentId:payload.documentId, token:randomUUID(), seen:Date.now(), fileKey:payload.fileKey, engineRevision:payload.engineRevision, targetExport:payload.targetExport === true, platformExport:payload.platformExport === true };
+          session = { documentId:payload.documentId, token:randomUUID(), seen:Date.now(), fileKey:payload.fileKey, engineRevision:payload.engineRevision, targetExport:payload.targetExport === true, platformExport:payload.platformExport === true, cssWarmup:payload.cssWarmup === true };
           return send(200, { token:session.token });
         }
         if (!session || session.token !== payload.token || session.documentId !== payload.documentId) throw new Error('Pairing expired; enable CLI sync again.');
@@ -312,9 +327,37 @@ export function createBridge({ output, projectId, root, bridgeToken = randomByte
         const dest = target(payload);
         if (req.url === '/check') {
           if (typeof payload.snapshot === 'string') payload.content_hash = hash(payload.snapshot);
-          const reason = cacheMiss(payload, dest, payload.canvas ? '.canvas-checkpoint.json' : '.export-checkpoint.json');
-          if (reason) console.log(`  Cache miss [${payload.canvas ? 'canvas' : 'screen'}] ${reason} ${JSON.stringify(relative(output, dest))}`);
-          return { unchanged: reason === null, hash: payload.content_hash, reason };
+          const checkpoint = payload.canvas ? '.canvas-checkpoint.json' : '.export-checkpoint.json';
+          const groups = typeof payload.snapshot === 'string' ? computeSnapshotGroupHashes(payload.snapshot) : null;
+          if (groups && payload.content_hash) rememberGroups(dest, !!payload.canvas, payload.content_hash, groups);
+          const reason = cacheMiss(payload, dest, checkpoint);
+          let changedGroups = null;
+          if (reason === null && groups) {
+            try {
+              const statePath = safe(dest, checkpoint);
+              const state = load(statePath, null);
+              if (state && state.hash === payload.content_hash && (!state.groups || state.groupsVersion !== SNAPSHOT_GROUP_VERSION)) {
+                atomic(statePath, { ...state, groupsVersion: SNAPSHOT_GROUP_VERSION, groups });
+              }
+            } catch {}
+          } else if (reason === 'snapshot_changed' && groups) {
+            try {
+              const state = load(safe(dest, checkpoint), null);
+              if (state?.groups && state.groupsVersion === SNAPSHOT_GROUP_VERSION) {
+                changedGroups = diffSnapshotGroups(state.groups, groups);
+              }
+            } catch {}
+          }
+          if (reason) {
+            const groupNote = changedGroups?.length ? ` [${changedGroups.join(', ')}]` : '';
+            console.log(`  Cache miss [${payload.canvas ? 'canvas' : 'screen'}] ${reason}${groupNote} ${JSON.stringify(relative(output, dest))}`);
+          }
+          return {
+            unchanged: reason === null,
+            hash: payload.content_hash,
+            reason,
+            ...(changedGroups ? { changed_groups: changedGroups } : {})
+          };
         }
         mkdirSync(dest, { recursive: true });
         if (req.url === '/save-notes') {
@@ -327,10 +370,14 @@ export function createBridge({ output, projectId, root, bridgeToken = randomByte
             safe(dest, '.canvas-checkpoint.json.tmp');
             if (existsSync(state)) unlinkSync(state);
             atomic(file, layers);
-            if (payload.content_hash) atomic(state, {
-              hash: payload.content_hash,
-              files: [{ name: 'canvas_layers.json', hash: hash(readFileSync(file)) }]
-            });
+            if (payload.content_hash) {
+              const groups = resolveGroups(dest, true, payload.content_hash, payload.snapshot);
+              atomic(state, {
+                hash: payload.content_hash,
+                ...(groups ? { groupsVersion: SNAPSHOT_GROUP_VERSION, groups } : {}),
+                files: [{ name: 'canvas_layers.json', hash: hash(readFileSync(file)) }]
+              });
+            }
           } else if (payload.filename === 'flow_notes.md' && payload.content === '') {
             if (existsSync(file)) unlinkSync(file);
           } else if (!existsSync(file) || readFileSync(file, 'utf8') !== (payload.content || '')) {
@@ -352,7 +399,14 @@ export function createBridge({ output, projectId, root, bridgeToken = randomByte
           records.push({ name: relative(dest, path).split(sep).join('/'), hash: hash(content) });
         }
         guides(dest, payload.files);
-        if (payload.content_hash) atomic(state, { hash: payload.content_hash, files: records });
+        if (payload.content_hash) {
+          const groups = resolveGroups(dest, false, payload.content_hash, payload.snapshot);
+          atomic(state, {
+            hash: payload.content_hash,
+            ...(groups ? { groupsVersion: SNAPSHOT_GROUP_VERSION, groups } : {}),
+            files: records
+          });
+        }
         console.log(`  Saved ${relative(output, dest)} (${records.length} files)`);
         return { success: true, saved_to: dest, files: records.map(f => f.name) };
       });

@@ -222,3 +222,98 @@ test('full-document reconciliation removes deleted exports and preserves moved f
     rmSync(output, { recursive: true, force: true });
   }
 });
+
+test('bridge persists per-group snapshot hashes, reports changed_groups, and backfills legacy checkpoints on cache hit', async () => {
+  const { writeFileSync } = await import('node:fs');
+  const { SNAPSHOT_GROUP_VERSION } = await import('../bin/snapshot-groups.js');
+  const output = mkdtempSync(join(tmpdir(), 'figma-groups-'));
+  const server = createBridge({ output, projectId: 'test', root: output });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const post = async (route, data) => {
+    const response = await fetch(url + route, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${server.bridgeToken}` },
+      body: JSON.stringify({ project_id: 'test', document: { id: 'doc', name: 'Design' }, node_path: [{ id: '1:2', name: 'Screen' }], ...data })
+    });
+    return { status: response.status, ...await response.json() };
+  };
+  const makeSnapshot = (componentValue = 'Default', text = 'Hello') => JSON.stringify({
+    version: 5,
+    scale: 2,
+    snapshot: {
+      schemaVersion: 0,
+      components: { '10:1': { key: 'k1', name: 'Btn' } },
+      componentSets: {},
+      styles: {},
+      document: {
+        id: '1:2',
+        name: 'Screen',
+        type: 'INSTANCE',
+        componentId: '10:1',
+        componentProperties: { State: { type: 'VARIANT', value: componentValue } },
+        children: [{ id: '1:3', name: 'Label', type: 'TEXT', characters: text }]
+      }
+    }
+  });
+  try {
+    const snap1 = makeSnapshot('Default', 'Hello');
+    const check1 = await post('/check', { snapshot: snap1 });
+    assert.equal(check1.unchanged, false);
+    assert.equal(check1.reason, 'checkpoint_missing');
+    assert.equal(check1.changed_groups, undefined);
+
+    const saved = await post('/save', { content_hash: check1.hash, files: [{ name: 'spec.json', content: '{}' }] });
+    assert.equal(saved.status, 200);
+    const cpPath = join(saved.saved_to, '.export-checkpoint.json');
+    const cp1 = JSON.parse(readFileSync(cpPath, 'utf8'));
+    assert.equal(cp1.hash, check1.hash);
+    assert.equal(cp1.groupsVersion, SNAPSHOT_GROUP_VERSION);
+    assert.ok(cp1.groups.component);
+    assert.ok(cp1.groups.content);
+
+    // Unchanged check returns cache hit
+    assert.equal((await post('/check', { snapshot: snap1 })).unchanged, true);
+
+    // Component property change reports only ['component']
+    const snap2 = makeSnapshot('Hover', 'Hello');
+    const check2 = await post('/check', { snapshot: snap2 });
+    assert.equal(check2.unchanged, false);
+    assert.equal(check2.reason, 'snapshot_changed');
+    assert.deepEqual(check2.changed_groups, ['component']);
+
+    // Component + text change reports ['component', 'content']
+    const snap3 = makeSnapshot('Hover', 'Updated');
+    const check3 = await post('/check', { snapshot: snap3 });
+    assert.deepEqual(check3.changed_groups, ['component', 'content']);
+
+    // Legacy checkpoint without groups: unchanged check succeeds AND backfills groups
+    writeFileSync(cpPath, JSON.stringify({ hash: cp1.hash, files: cp1.files }, null, 2));
+    const legacyMiss = await post('/check', { snapshot: snap2 });
+    assert.equal(legacyMiss.reason, 'snapshot_changed');
+    assert.equal(legacyMiss.changed_groups, undefined);
+
+    const legacyHit = await post('/check', { snapshot: snap1 });
+    assert.equal(legacyHit.unchanged, true);
+    const backfilled = JSON.parse(readFileSync(cpPath, 'utf8'));
+    assert.equal(backfilled.groupsVersion, SNAPSHOT_GROUP_VERSION);
+    assert.deepEqual(backfilled.groups, cp1.groups);
+
+    // Canvas checkpoint also stores groups and reports changed_groups
+    const makeCanvas = x => JSON.stringify({
+      version: 1,
+      snapshots: [{ id: '2:1', name: 'Note', nodeType: 'TEXT', order: 0, bounds: { x, y: 0, width: 10, height: 10 }, snapshot: { schemaVersion: 0, components: {}, componentSets: {}, styles: {}, document: { id: '2:1', name: 'Note', type: 'TEXT', characters: 'hi' } } }]
+    });
+    const c1 = await post('/check', { canvas: true, snapshot: makeCanvas(10) });
+    await post('/save-notes', { canvas: true, filename: 'canvas_layers.json', content: '[]', content_hash: c1.hash });
+    const canvasCp = JSON.parse(readFileSync(join(saved.saved_to, '.canvas-checkpoint.json'), 'utf8'));
+    assert.equal(canvasCp.groupsVersion, SNAPSHOT_GROUP_VERSION);
+    assert.ok(canvasCp.groups.layout);
+    const c2 = await post('/check', { canvas: true, snapshot: makeCanvas(25) });
+    assert.equal(c2.reason, 'snapshot_changed');
+    assert.deepEqual(c2.changed_groups, ['layout']);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    rmSync(output, { recursive: true, force: true });
+  }
+});

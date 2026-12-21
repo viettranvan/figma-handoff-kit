@@ -205,7 +205,7 @@ export function createInProcessMcpClient({ dirs = [], srsDirs = [], configPath =
   let nextId = 1;
 
   async function callTool(name, args = {}) {
-    const resp = handleMessage({
+    const resp = await handleMessage({
       jsonrpc: '2.0',
       id: nextId++,
       method: 'tools/call',
@@ -508,6 +508,14 @@ export function createBrowseServer({
           ...(scope ? { scope } : {}),
           limit
         }));
+      }
+      if (reqUrl.pathname === '/api/figma/comments') {
+        try {
+          return sendJson(200, await callJsonTool(client, 'list_figma_comments', { project: q('project') }));
+        } catch (error) {
+          if (/Unknown tool: list_figma_comments/.test(error.message)) return sendJson(200, { supported: false });
+          throw error;
+        }
       }
       if (reqUrl.pathname === '/api/srs') {
         const project = q('project');

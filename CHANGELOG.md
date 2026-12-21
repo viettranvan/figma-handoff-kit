@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.14
+
+- Add read-only Figma discussions through `list_figma_comments` and the Browse Comments tab.
+- Show comment pins and regions on Canvas with a searchable sidebar, Open/Resolved/All filters and a visibility toggle.
+- Record nine snapshot property groups in checkpoints and report `changed_groups` for comparable cache misses.
+- Add optional CSS prefetching during screenshot rendering with `--css-warmup`.
+
+- Remove the default 15-minute CLI wait on `sync`/`export`; wait until the job finishes, errors, or the plugin disconnects. Optional `FIGMA_EXPORT_TIMEOUT_MINUTES` (1–1440) remains for CI bounds so long VPS exports are not cut mid-run.
+
 ## 0.2.13
 
 - Improve SRS and Markdown table readability in `figma-handoff browse` (`bin/browse-ui.html`) by switching `.markdown` prose wrapping from `overflow-wrap: anywhere` to normal word wrapping (`overflow-wrap: break-word`), keeping code/ID tokens (`srs-code-cell`) unbroken, giving wide prose columns (`srs-prose-cell`) a comfortable `320px` minimum inside `.markdown-table-scroll`, and adding subtle row striping.
