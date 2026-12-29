@@ -473,6 +473,33 @@ figma-handoff projects remove
 figma-handoff projects remove /path/to/project
 ```
 
+### Daily Figma sync preferences
+
+Run `figma-handoff projects daily` in a terminal. Use Space to toggle each
+project and Enter to save. Clear all selections to disable all projects.
+For scripts, use `figma-handoff projects daily on sap-phase2` or
+`figma-handoff projects daily off sap-phase2`. Use an absolute project path
+when names overlap. Run `figma-handoff projects` to see all preferences.
+
+The registry field `figmaDailySync` defaults to false. Setting this only records preferences. Manual sync and SRS are unaffected.
+
+```sh
+figma-handoff sync --daily --dry-run
+figma-handoff sync --daily
+```
+
+Daily mode runs one batch on Linux with Node 22+. Invoke it from a timer
+as the desktop user to schedule it. No timer is installed automatically.
+The preview lists enabled project paths and account IDs without starting
+Desktop. An empty list exits successfully. Each enabled project needs a
+registered Figma URL and account. The CLI keeps Desktop open, checks the
+account before each export and uses the same recovery as `auth recover`.
+An explicit login error triggers one recovery and retry. Failed authentication
+stops the batch. Other export errors are reported after processing the
+remaining projects. A second daily run for the same Linux user is rejected
+while one is active. Set FIGMA_EXPORT_TIMEOUT_MINUTES to bound each export.
+
+
 The list shows each project root and export directory. Remove opens a picker
 (or uses the supplied root) and asks for confirmation in an interactive terminal.
 It only removes the registration: export files and the project folder remain.
@@ -611,3 +638,46 @@ exchange directories atomically on Linux (same filesystem required) and
 retain three prior releases under `sync/backup-*`. Reserve `sync/` for
 worker state and backups. The current naming convention and node mapping
 are specific to the SIT Phase 2 SRS.
+
+### Figma Desktop authentication on Linux
+
+Use Node 22+ with figma-linux-next and local CDP enabled (default port 9222).
+Run as the desktop user in the graphical session.
+
+```sh
+figma-handoff auth status --json
+figma-handoff auth recover --timeout 120
+figma-handoff auth status --account maren
+```
+
+The expected ID defaults to the single account across registered projects.
+Use a numeric ID or an unambiguous registered label if there are multiple.
+Status reads open Desktop pages without starting Figma. Exit 0 means
+`signed_in` for that ID. Other results include `unavailable`, `unknown`,
+`logged_out` and `wrong_account`. Loaded pages can be stale after server-side
+revocation. This probe does not check Firefox sessions or file permissions.
+
+Recovery starts Desktop if CDP is unavailable, tries the English browser
+sign-in button once and waits for Desktop to show the expected account.
+Without the optional helper, complete browser prompts manually. The command does not
+switch accounts, enter credentials, run exports or schedule jobs.
+
+#### Optional Firefox assistance for a dedicated X11 desktop
+
+Place `firefox-auth.json` beside the project registry to opt in. Example
+values below need to match your registered ID, exact account email and
+screen layout. The address box is the pixel rectangle (left, top, right,
+bottom) containing the start of the Firefox address. Remove the file to
+disable assistance.
+
+```json
+{"userId":"123","email":"name@example.org","display":":1","addressBox":[310,75,540,109]}
+```
+
+Requires Python Pillow, xdotool and Tesseract English. The helper reads
+screen pixels in memory and controls the mouse after a Desktop login request.
+Use only on a trusted dedicated display. It targets the English Figma account
+chooser and Firefox System Handler prompt on the tested 1405×903 layout.
+UI, scaling or focus changes can prevent recovery or misdirect clicks.
+It leaves permanent protocol permissions unchanged. MFA, expired Firefox
+sessions and unexpected prompts require manual attention.

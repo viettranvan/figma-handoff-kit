@@ -45,3 +45,24 @@ test('removal preserves exports and legacy config, blocks automatic legacy impor
   assert.match(run('projects').stdout,/No registered projects/);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test('daily Figma preferences default off and only enable the selected project', t => {
+  const root = mkdtempSync(join(tmpdir(), 'figma-daily-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const registry = join(root, 'registry.json');
+  const run = (...args) => spawnSync(process.execPath, [cli, 'projects', ...args], {
+    env: { ...process.env, FIGMA_EXPORT_REGISTRY: registry }, encoding: 'utf8'
+  });
+  const projects = [a,b].map(p => ({ ...p, figmaUserId: 'original' }));
+  writeFileSync(registry, JSON.stringify({ version: 1, projects }));
+  assert.equal(run().stdout.match(/Daily Figma sync: OFF/g).length, 2);
+  assert.equal(run('daily', 'on', 'A').status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(registry)).projects,
+    projects.map(p => ({ ...p, figmaDailySync: p === projects[0] })));
+  const before = readFileSync(registry,'utf8');
+  for (const args of [[], ['on','unknown'], ['invalid','A']]) {
+    assert.notEqual(run('daily', ...args).status, 0);
+    assert.equal(readFileSync(registry,'utf8'), before);
+  }
+  assert.equal(run('daily','off',a.root).stdout.match(/Daily Figma sync: OFF/g).length, 2);
+});

@@ -74,6 +74,13 @@ EXAMPLES
   const sync = `USAGE
   figma-handoff sync [--select] [--platform web|android|ios|mobile|all] [--css-warmup] [--profile file.json]
 
+  figma-handoff sync --daily [--dry-run] [--keep-open] [--css-warmup]
+
+Daily mode runs enabled projects once in registry order on Linux with Node 22+.
+It recovers the configured account before each project and keeps Desktop open.
+Use projects daily to configure the list. --dry-run lists it without login or export.
+No timer is installed.
+
 Run figma-handoff start on this computer, open the plugin, choose Save to project and
 check Allow CLI sync/export. This pairs the current Figma document to the bridge.
 Sync exports all pages (excluding Trash), 2x, skipping unchanged screens.
@@ -116,7 +123,11 @@ EXAMPLES
 `;
   const projects = `USAGE
   figma-handoff projects
+  figma-handoff projects daily [on|off <name-or-path>]
   figma-handoff projects remove [project-path]
+
+Use daily without arguments to select multiple projects. Preferences default
+to OFF and do not start a scheduler or change manual sync or SRS.
 
 List registered projects or select one to unregister. Removal requires an
 interactive terminal and confirmation. Stop the selected project's bridge first.
@@ -245,6 +256,17 @@ EXAMPLES
   figma-handoff readers revoke alice/old-vps
   figma-handoff readers lint
 `;
+  const auth = `USAGE
+  figma-handoff auth status [--account <id-or-label>] [--json]
+  figma-handoff auth recover [--account <id-or-label>] [--timeout <seconds>] [--json]
+
+Inspect Figma Linux Desktop via local CDP (Node 22+). Defaults to the
+single account configured across registered projects. Recovery starts
+Desktop if necessary and requests browser login once. Optional Firefox X11
+assistance uses firefox-auth.json beside the registry. Complete remaining
+prompts within the timeout (default 120 seconds). Exit 0 means the expected
+account is visible in Desktop. No export is started.
+`;
   const srs = `USAGE
   figma-handoff srs status [--root <project-dir>]
   figma-handoff srs sync [--root <project-dir>] [--incoming <dir>]
@@ -291,13 +313,14 @@ EXAMPLES
 
 COMMANDS
   start               Start the local bridge; select or add a project.
-  projects            List projects or remove a registration.
+  projects            List projects, configure daily Figma sync or unregister.
   setup               Install/update at a fixed user path (macOS/Linux).
   plugin              Show the plugin manifest and import instructions.
   export <URL>        Export the section/frame identified by a Figma link.
   sync                Export once from Figma to local files (requires opt-in).
   mcp                 Start a read-only MCP stdio server for exported specs.
   connect             Connect to a team's shared export server over SSH MCP.
+  auth                Inspect or recover the Figma Desktop session.
   srs                 Verify and publish SRS batches or inspect sync state.
   browse              Open a local read-only web UI to browse team/local exports.
   readers             Manage read-only SSH keys on an export server (admin).
@@ -336,5 +359,5 @@ MORE HELP
   figma-handoff browse --help
   figma-handoff readers --help
 `;
-  return intro + '\n' + (command === 'srs' ? srs : command === 'mcp' ? mcp : command === 'connect' ? connect : command === 'browse' ? browse : command === 'readers' ? readers : command === 'export' ? exportHelp : command === 'projects' ? projects : command === 'setup' ? setup : command === 'init' ? init : (command === 'start' || command === 'serve') ? serve : command === 'open' ? open : command === 'sync' ? sync : command === 'plugin' ? plugin : overview);
+  return intro + '\n' + (command === 'auth' ? auth : command === 'srs' ? srs : command === 'mcp' ? mcp : command === 'connect' ? connect : command === 'browse' ? browse : command === 'readers' ? readers : command === 'export' ? exportHelp : command === 'projects' ? projects : command === 'setup' ? setup : command === 'init' ? init : (command === 'start' || command === 'serve') ? serve : command === 'open' ? open : command === 'sync' ? sync : command === 'plugin' ? plugin : overview);
 }

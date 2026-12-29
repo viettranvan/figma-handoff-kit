@@ -2,7 +2,7 @@ import { existsSync, readFileSync, mkdirSync, writeFileSync, renameSync, statSyn
 import { resolve, dirname, basename, relative, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { select, text, confirm, isCancel } from '@clack/prompts';
+import { multiselect, select, text, confirm, isCancel } from '@clack/prompts';
 
 export const registryFile = process.env.FIGMA_EXPORT_REGISTRY || join(homedir(), '.config', 'figma-export', 'projects.json');
 export function persistentBridgeToken(port) {
@@ -151,14 +151,53 @@ export async function removeProject(root, { confirmRemoval = confirm, getHealth 
   return true;
 }
 
+async function configureDailySync(args) {
+  const { projects } = readRegistry();
+  const enabled = new Set(projects.filter(p => p.figmaDailySync === true).map(p => p.root));
+  if (!args.length) {
+    if (!projects.length) throw new Error('No registered projects.');
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      throw new Error('Usage: figma-handoff projects daily <on|off> <name-or-path>');
+    }
+    const selected = await multiselect({
+      message: 'Select projects for daily Figma sync (configuration only)',
+      required: false,
+      initialValues: [...enabled],
+      options: projects.map(p => ({ value: p.root, label: basename(p.root), hint: p.root }))
+    });
+    if (isCancel(selected)) return;
+    enabled.clear();
+    for (const root of selected) enabled.add(root);
+  } else {
+    const [mode, target] = args;
+    if (args.length !== 2 || !['on', 'off'].includes(mode) || !target) {
+      throw new Error('Usage: figma-handoff projects daily <on|off> <name-or-path>');
+    }
+    const matches = projects.filter(p => basename(p.root) === target || p.root === resolve(target));
+    if (!matches.length) throw new Error('Project is not registered.');
+    if (matches.length > 1) throw new Error('Ambiguous project name. Use the absolute project path.');
+    if (mode === 'on') enabled.add(matches[0].root);
+    else enabled.delete(matches[0].root);
+  }
+  const state = readRegistry();
+  if (JSON.stringify(state.projects) !== JSON.stringify(projects)) {
+    throw new Error('Project registry changed. Run the command again.');
+  }
+  for (const project of state.projects) project.figmaDailySync = enabled.has(project.root);
+  writeRegistry(state);
+  console.log('Daily Figma preferences saved. No scheduler started.');
+  return showProjects([]);
+}
+
 export async function showProjects(args) {
+  if (args[0] === 'daily') return configureDailySync(args.slice(1));
   if (args.length && (args[0] !== 'remove' || args.length > 2 || args[1]?.startsWith('-'))) {
     throw new Error('Usage: figma-handoff projects [remove [project-path]]');
   }
   const projects = readProjects();
   if (!projects.length) { console.log('No registered projects. Run figma-handoff start to add a project, or figma-handoff init in its directory.'); return; }
   if (!args.length) {
-    for (const project of projects) console.log(`${basename(project.root)}\n  Project: ${project.root}\n  Exports: ${resolve(project.root, project.outputDir)}\n`);
+    for (const project of projects) console.log(`${basename(project.root)}\n  Project: ${project.root}\n  Exports: ${resolve(project.root, project.outputDir)}\n  Daily Figma sync: ${project.figmaDailySync === true ? "ON" : "OFF"}\n`);
     return;
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Project removal requires an interactive terminal for confirmation.');
