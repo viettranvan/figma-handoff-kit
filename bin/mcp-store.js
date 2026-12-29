@@ -1,3 +1,4 @@
+import { parseExportUrl } from './export-url.js';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync } from 'node:fs';
@@ -93,7 +94,7 @@ function resolveSrsDir(srsDir) {
   return realpathSync(resolved);
 }
 
-function buildProjectEntry({ name, dir, id, srsDir = null, figmaFileKey, figmaTokenFile }) {
+function buildProjectEntry({ name, dir, id, phases, sharedPageIds, srsDir = null, figmaFileKey, figmaTokenFile }) {
   if (figmaFileKey !== undefined && (typeof figmaFileKey !== 'string' || !/^[a-zA-Z0-9]+$/.test(figmaFileKey))) {
     throw new Error('figmaFileKey must be a Figma file or branch key');
   }
@@ -110,9 +111,30 @@ function buildProjectEntry({ name, dir, id, srsDir = null, figmaFileKey, figmaTo
     name: resolvedName,
     dir: realDir,
     srsDir: resolveSrsDir(srsDir),
+    ...(phases ? { phases, sharedPageIds } : {}),
     figmaFileKey,
     figmaTokenFile
   };
+}
+
+function phaseConfig(item, baseDir) {
+  if (item.phases === undefined) return {};
+  if (!item.phases || typeof item.phases !== 'object' || Array.isArray(item.phases)) {
+    throw new Error('Expected phases keyed by phase name');
+  }
+  const ids = values => {
+    if (!Array.isArray(values) || values.some(v => typeof v !== 'string' || !/^\d+[:-]\d+$/.test(v))) {
+      throw new Error('Expected an array of Figma page IDs');
+    }
+    return values.map(normalizeNodeId);
+  };
+  const phases = Object.fromEntries(Object.entries(item.phases).map(([name, config]) => {
+    const pageIds = ids(config?.pageIds);
+    if (!name.trim() || !pageIds.length) throw new Error('Phase name and pageIds are required');
+    const srsDir = config.srsDir ? resolveSrsDir(resolve(baseDir, config.srsDir)) : null;
+    return [name, { pageIds, srsDir }];
+  }));
+  return { phases, sharedPageIds: ids(item.sharedPageIds ?? []) };
 }
 
 function loadProjectsFromConfig(configPath) {
@@ -126,6 +148,7 @@ function loadProjectsFromConfig(configPath) {
     for (const item of raw.projects) {
       if (!item || typeof item.dir !== 'string') throw new Error('Invalid project entry in config: dir is required');
       list.push(buildProjectEntry({
+        ...phaseConfig(item, baseDir),
         name: item.name,
         id: item.id || item.projectId,
         figmaFileKey: item.figmaFileKey,
@@ -141,6 +164,7 @@ function loadProjectsFromConfig(configPath) {
       if (typeof dir !== 'string') throw new Error(`Invalid project entry "${name}" in config`);
       list.push(buildProjectEntry({
         name,
+        ...phaseConfig(value, baseDir),
         id: typeof value === 'object' ? (value.id || value.projectId) : undefined,
         figmaFileKey: value?.figmaFileKey,
         figmaTokenFile,
@@ -308,6 +332,61 @@ export function createMcpStore({
     return match;
   }
 
+  function nodeReference(project, value) {
+    if (typeof value !== 'string') return value;
+    value = value.trim();
+    if (!/^https?:/i.test(value)) return value;
+    const { fileKey, nodeId } = parseExportUrl(value);
+    if (!project.figmaFileKey || project.figmaFileKey !== fileKey) {
+      throw new Error('Figma URL does not match the configured project file key.');
+    }
+    return nodeId;
+  }
+
+  // A node can occur in several platform exports. Only infer a phase on consensus.
+  function detectPhase(project, reference, document) {
+    if (!project.phases || !reference) return undefined;
+    const id = normalizeNodeId(reference);
+    const candidates = new Set();
+    for (const [key, doc] of Object.entries(loadManifest(project).documents)) {
+      if (document && ![key, docPlatform(key)].includes(document) &&
+          !String(doc.name || doc.path).toLowerCase().includes(document.toLowerCase())) continue;
+      const nodes = doc.nodes || {};
+      const node = nodes[id] || Object.values(nodes).find(n => n.path === reference);
+      if (!node?.path) continue;
+      const contains = pageId => {
+        const page = nodes[pageId];
+        return page?.nodeType === 'PAGE' && (node.path === page.path || node.path.startsWith(page.path + '/'));
+      };
+      if (project.sharedPageIds.some(contains)) return undefined;
+      const matches = Object.keys(project.phases).filter(name => project.phases[name].pageIds.some(contains));
+      if (matches.length !== 1) return undefined;
+      candidates.add(matches[0]);
+    }
+    return candidates.size === 1 ? [...candidates][0] : undefined;
+  }
+
+  function phaseForQuery(query, phase, nodeId) {
+    const project = resolveProject(query);
+    const reference = nodeReference(project, nodeId);
+    if (phase === undefined && nodeId !== undefined && project.phases) {
+      if (typeof reference !== 'string' || !/^\d+[:-]\d+$/.test(reference)) throw new Error('Expected a Figma node ID or URL.');
+      phase = detectPhase(project, reference);
+      if (!phase) throw new Error('Cannot determine a unique phase from nodeId. Specify phase explicitly.');
+    }
+    return phaseProject(query, phase);
+  }
+
+  function phaseProject(query, phase) {
+    const project = resolveProject(query);
+    if (phase === undefined) return project;
+    if (typeof phase !== 'string' || !Object.hasOwn(project.phases ?? {}, phase)) {
+      throw new Error(`Unknown phase "${phase}" for project "${project.name}". Check list_projects.`);
+    }
+    const config = project.phases[phase];
+    return { ...project, phase, pageIds: [...config.pageIds, ...project.sharedPageIds], srsDir: config.srsDir };
+  }
+
   function loadManifest(project) {
     const file = safePath(project.dir, 'export-manifest.json');
     const manifest = readJsonSafe(file, null);
@@ -385,7 +464,13 @@ export function createMcpStore({
     const allNodes = [];
 
     for (const [docId, doc] of Object.entries(manifest.documents || {})) {
-      const nodes = doc?.nodes || {};
+      let nodes = doc?.nodes || {};
+      if (project.pageIds) {
+        const paths = project.pageIds.map(id => nodes[id])
+          .filter(page => page?.nodeType === 'PAGE' && page.path).map(page => page.path);
+        nodes = Object.fromEntries(Object.entries(nodes).filter(([, node]) =>
+          paths.some(path => node.path === path || node.path?.startsWith(path + '/'))));
+      }
       const childrenMap = new Map();
       for (const [nodeId, entry] of Object.entries(nodes)) {
         const pid = entry.parentId || null;
@@ -492,6 +577,8 @@ export function createMcpStore({
       throw new Error(`Multiple matches for "${pathOrId}". Specify "document" or exact "path": ${choices}`);
     }
 
+    if (project.phase) throw new Error(`Target not found in ${project.name}/${project.phase}: ${pathOrId}`);
+
     // Fallback: direct relative path inside project export directory even if not listed in manifest.
     const cleanRel = raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
     const absDir = safePath(project.dir, cleanRel);
@@ -579,6 +666,11 @@ export function createMcpStore({
         id: project.id,
         documents,
         totalNodes,
+        ...(project.phases ? {
+          sharedPageIds: project.sharedPageIds,
+          phases: Object.fromEntries(Object.entries(project.phases).map(([name, config]) =>
+            [name, { pageIds: config.pageIds, hasSrs: Boolean(config.srsDir) }]))
+        } : {}),
         hasDesignSystemCatalog: existsSync(join(project.dir, 'DESIGN_SYSTEM_CATALOG.json')),
         hasFontsSetup: existsSync(join(project.dir, 'FONTS_SETUP.md')),
         hasSrs: Boolean(srs),
@@ -595,8 +687,8 @@ export function createMcpStore({
     });
   }
 
-  function listCanvasBounds({ project: projectQuery, document, scope, offset = 0 } = {}) {
-    const project = resolveProject(projectQuery);
+  function listCanvasBounds({ project: projectQuery, phase, nodeId, document, scope, offset = 0 } = {}) {
+    const project = phaseForQuery(projectQuery, phase, nodeId);
     const { allNodes } = buildIndex(project);
     const nodes = allNodes.filter(node => (!document || node.documentId === document) &&
       (!scope || node.path === scope || node.path.startsWith(scope + '/')));
@@ -622,11 +714,11 @@ export function createMcpStore({
         }
       } catch { /* Missing or unreadable specs use estimated positions in Canvas. */ }
     }
-    return { items, nextOffset: offset + limit < nodes.length ? offset + limit : null };
+    return { ...(project.phase ? { phase: project.phase } : {}), items, nextOffset: offset + limit < nodes.length ? offset + limit : null };
   }
 
-  function listTree({ project: projectQuery, document, query, nodeId, depth, limit = DEFAULT_TREE_LIMIT, offset = 0 } = {}) {
-    const project = resolveProject(projectQuery);
+  function listTree({ project: projectQuery, phase, document, query, nodeId, depth, limit = DEFAULT_TREE_LIMIT, offset = 0 } = {}) {
+    const project = phaseProject(projectQuery, phase);
     const { documents, allNodes } = buildIndex(project);
     const cap = Math.max(1, Math.min(1000, Number(limit) || DEFAULT_TREE_LIMIT));
     const start = Math.max(0, Number(offset) || 0);
@@ -644,6 +736,8 @@ export function createMcpStore({
 
     let baseDepth = 0;
     if (nodeId) {
+      nodeId = nodeReference(project, nodeId);
+      if (phase === undefined) phase = detectPhase(project, nodeId, document);
       const norm = normalizeNodeId(nodeId);
       const roots = items.filter(n => n.nodeId === nodeId || n.nodeId === norm);
       if (!roots.length) throw new Error(`Node ID "${nodeId}" not found in ${project.name}`);
@@ -670,7 +764,7 @@ export function createMcpStore({
     }));
 
     return {
-      project: project.name,
+      project: project.name, ...(phase ? { phase } : {}),
       documents,
       totalMatched,
       offset: start,
@@ -680,9 +774,10 @@ export function createMcpStore({
     };
   }
 
-  function getFlowNotes({ project: projectQuery, path_or_id, document } = {}) {
-    const project = resolveProject(projectQuery);
-    const target = resolveTarget(project, path_or_id, document);
+  function getFlowNotes({ project: projectQuery, phase, path_or_id, document } = {}) {
+    const project = phaseProject(projectQuery, phase);
+    const target = resolveTarget(project, nodeReference(project, path_or_id), document);
+    if (phase === undefined) phase = detectPhase(project, target.path, target.documentId);
     const notesRel = `${target.path}/flow_notes.md`;
     const notesFile = safePath(project.dir, notesRel);
     const content = existsSync(notesFile) ? readFileSync(notesFile, 'utf8') : null;
@@ -725,7 +820,7 @@ export function createMcpStore({
     }
 
     return {
-      project: project.name,
+      project: project.name, ...(phase ? { phase } : {}),
       nodeId: target.nodeId,
       name: target.name,
       path: target.path,
@@ -893,15 +988,16 @@ export function createMcpStore({
   }
 
   function getFrame({
-    project: projectQuery,
+    project: projectQuery, phase,
     path_or_id,
     document,
     include_screenshot = false,
     include_json = false,
     max_spec_chars = DEFAULT_MAX_SPEC_CHARS
   } = {}) {
-    const project = resolveProject(projectQuery);
-    const target = resolveTarget(project, path_or_id, document);
+    const project = phaseProject(projectQuery, phase);
+    const target = resolveTarget(project, nodeReference(project, path_or_id), document);
+    if (phase === undefined) phase = detectPhase(project, target.path, target.documentId);
 
     const specMdPath = safePath(project.dir, `${target.path}/spec.md`);
     let specMd = existsSync(specMdPath) ? readFileSync(specMdPath, 'utf8') : null;
@@ -959,7 +1055,7 @@ export function createMcpStore({
 
     return {
       metadata: {
-        project: project.name,
+        project: project.name, ...(phase ? { phase } : {}),
         nodeId: target.nodeId,
         name: target.name,
         path: target.path,
@@ -978,7 +1074,7 @@ export function createMcpStore({
   }
 
   function getAsset({
-    project: projectQuery,
+    project: projectQuery, phase,
     path_or_id,
     document,
     asset,
@@ -989,8 +1085,9 @@ export function createMcpStore({
       throw new Error('mode must be "auto", "preview", or "original"');
     }
     const includeBase64 = Boolean(include_base64);
-    const project = resolveProject(projectQuery);
-    const target = resolveTarget(project, path_or_id, document);
+    const project = phaseProject(projectQuery, phase);
+    const target = resolveTarget(project, nodeReference(project, path_or_id), document);
+    if (phase === undefined) phase = detectPhase(project, target.path, target.documentId);
 
     const manifestPath = safePath(project.dir, `${target.path}/assets_manifest.json`);
     const hasManifest = existsSync(manifestPath);
@@ -1011,7 +1108,7 @@ export function createMcpStore({
       }
       return {
         kind: 'list',
-        project: project.name,
+        project: project.name, ...(phase ? { phase } : {}),
         frameNodeId: target.nodeId,
         frameName: target.name,
         framePath: target.path,
@@ -1061,7 +1158,7 @@ export function createMcpStore({
     const mimeType = ASSET_MIME_TYPES[ext] || 'application/octet-stream';
     const stat = statSync(absAssetPath);
     const metadata = {
-      project: project.name,
+      project: project.name, ...(phase ? { phase } : {}),
       frameNodeId: target.nodeId,
       frameName: target.name,
       framePath: target.path,
@@ -1191,8 +1288,9 @@ export function createMcpStore({
     };
   }
 
-  function searchSpecs({ project: projectQuery, query, scope = 'all', limit = DEFAULT_SEARCH_LIMIT } = {}) {
-    const project = resolveProject(projectQuery);
+  function searchSpecs({ project: projectQuery, phase, nodeId, query, scope = 'all', limit = DEFAULT_SEARCH_LIMIT } = {}) {
+    const project = phaseForQuery(projectQuery, phase, nodeId);
+    phase = project.phase;
     const rawQuery = String(query || '').trim();
     if (!rawQuery) throw new Error('query is required');
     if (!['all', 'notes', 'specs'].includes(scope)) throw new Error('scope must be "all", "notes", or "specs"');
@@ -1243,7 +1341,7 @@ export function createMcpStore({
     }
 
     return {
-      project: project.name,
+      project: project.name, ...(phase ? { phase } : {}),
       query: rawQuery,
       scope,
       returned: matches.length,
@@ -1252,12 +1350,13 @@ export function createMcpStore({
     };
   }
 
-  function listSrs({ project: projectQuery, query, limit = DEFAULT_SRS_LIMIT, offset = 0 } = {}) {
-    const project = resolveProject(projectQuery);
+  function listSrs({ project: projectQuery, phase, nodeId, query, limit = DEFAULT_SRS_LIMIT, offset = 0 } = {}) {
+    const project = phaseForQuery(projectQuery, phase, nodeId);
+    phase = project.phase;
     const srs = loadSrsIndex(project);
     if (!srs) {
       return {
-        project: project.name,
+        project: project.name, ...(phase ? { phase } : {}),
         hasSrs: false,
         sections: []
       };
@@ -1289,7 +1388,7 @@ export function createMcpStore({
     }));
 
     return {
-      project: project.name,
+      project: project.name, ...(phase ? { phase } : {}),
       hasSrs: true,
       title: srs.title,
       version: srs.version,
@@ -1317,8 +1416,9 @@ export function createMcpStore({
     return [...refs];
   }
 
-  function getSrsSection({ project: projectQuery, section, max_chars = DEFAULT_MAX_SRS_CHARS } = {}) {
-    const project = resolveProject(projectQuery);
+  function getSrsSection({ project: projectQuery, phase, nodeId, section, max_chars = DEFAULT_MAX_SRS_CHARS } = {}) {
+    const project = phaseForQuery(projectQuery, phase, nodeId);
+    phase = project.phase;
     const srs = loadSrsIndex(project);
     if (!srs) throw new Error(`No SRS directory configured for project "${project.name}".`);
     const rawTarget = String(section || '').trim();
@@ -1370,7 +1470,7 @@ export function createMcpStore({
     const assets = extractSrsAssetRefs(fullText);
 
     return {
-      project: project.name,
+      project: project.name, ...(phase ? { phase } : {}),
       id: meta.id,
       title: meta.title,
       ancestors: meta.ancestors || [],
@@ -1385,8 +1485,9 @@ export function createMcpStore({
     };
   }
 
-  function getSrsAsset({ project: projectQuery, asset, mode = 'auto', include_base64 = false } = {}) {
-    const project = resolveProject(projectQuery);
+  function getSrsAsset({ project: projectQuery, phase, nodeId, asset, mode = 'auto', include_base64 = false } = {}) {
+    const project = phaseForQuery(projectQuery, phase, nodeId);
+    phase = project.phase;
     if (!project.srsDir || !existsSync(project.srsDir)) {
       throw new Error(`No SRS directory configured for project "${project.name}".`);
     }
@@ -1406,7 +1507,7 @@ export function createMcpStore({
     const mimeType = ASSET_MIME_TYPES[ext] || 'application/octet-stream';
     const stat = statSync(absAssetPath);
     const metadata = {
-      project: project.name,
+      project: project.name, ...(phase ? { phase } : {}),
       filename: cleanRel,
       mimeType,
       sizeBytes: stat.size
@@ -1443,8 +1544,9 @@ export function createMcpStore({
     throw new Error(`Unsupported SRS asset type: ${ext}`);
   }
 
-  function searchSrs({ project: projectQuery, query, limit = DEFAULT_SEARCH_LIMIT } = {}) {
-    const project = resolveProject(projectQuery);
+  function searchSrs({ project: projectQuery, phase, nodeId, query, limit = DEFAULT_SEARCH_LIMIT } = {}) {
+    const project = phaseForQuery(projectQuery, phase, nodeId);
+    phase = project.phase;
     const srs = loadSrsIndex(project);
     if (!srs) throw new Error(`No SRS directory configured for project "${project.name}".`);
     const rawQuery = String(query || '').trim();
@@ -1486,7 +1588,7 @@ export function createMcpStore({
     }
 
     return {
-      project: project.name,
+      project: project.name, ...(phase ? { phase } : {}),
       query: rawQuery,
       returned: matches.length,
       truncated: matches.length >= cap,

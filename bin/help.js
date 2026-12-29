@@ -80,6 +80,8 @@ Daily mode runs enabled projects once in registry order on Linux with Node 22+.
 It recovers the configured account before each project and keeps Desktop open.
 Use projects daily to configure the list. --dry-run lists it without login or export.
 No timer is installed.
+Manual and daily sync retry transient failures after 5, 15 and 30 seconds.
+An uncertain start or active job is never automatically resubmitted.
 
 Run figma-handoff start on this computer, open the plugin, choose Save to project and
 check Allow CLI sync/export. This pairs the current Figma document to the bridge.

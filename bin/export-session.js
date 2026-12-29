@@ -32,7 +32,7 @@ export async function prepareExport({ project, port, url, launch = openFigma, wa
       console.log(`Bridge started for ${project.root}`);
     }
     if (health.project_id !== project.projectId || health.protocol_version !== 1) throw new Error('Port is serving another project or incompatible bridge. Stop it or run start --select.');
-    const statusRes = await fetch(base + '/sync/status', { headers: authHeaders() });
+    const statusRes = await fetch(base + '/sync/status', { headers: authHeaders(), signal: AbortSignal.timeout(3000) });
     if (!statusRes.ok) throw new Error(`Bridge rejected status check (HTTP ${statusRes.status}). Check bridge token or restart bridge.`);
     let status = await statusRes.json();
     const fileKey = new URL(url).pathname.split('/')[2];

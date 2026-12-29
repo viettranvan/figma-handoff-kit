@@ -1,3 +1,4 @@
+import { AuthFailure, retrySync } from './sync-retry.js';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { readProjects, validateProject } from './projects.js';
@@ -14,20 +15,10 @@ export async function syncBatch(projects, sync, authenticate = recoverAccount, c
       }
     };
     await ensureAccount();
-    const run = () => sync(project, { daily: true, cssWarmup });
     try {
-      await run();
-    } catch (error) {
-      let failure = error;
-      if (/Figma account is logged out|Figma is signed in as/i.test(error.message)) {
-        await ensureAccount();
-        try {
-          await run();
-          continue;
-        } catch (retry) {
-          failure = retry;
-        }
-      }
+      await retrySync(attempt => sync(project, { daily: true, cssWarmup, attempt }), { authenticate: ensureAccount });
+    } catch (failure) {
+      if (failure instanceof AuthFailure) throw failure;
       const message = project.root + ': ' + failure.message;
       console.error(message);
       failures.push(message);

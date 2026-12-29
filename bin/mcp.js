@@ -3,10 +3,13 @@ import { createMcpStore, loadMcpProjects } from './mcp-store.js';
 
 const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
+const phaseNode = { type: 'string', description: 'Infer the phase from an exported node ID or Figma node URL. Explicit phase takes precedence. Shared nodes need an explicit phase.' };
+const phase = { type: 'string', description: 'Optional phase key from list_projects. Restricts pages or selects the phase SRS without fallback.' };
+
 const TOOLS = [
   {
     name: 'list_projects',
-    description: 'List configured Figma export projects, their exported documents, node counts, and design system availability.',
+    description: 'List configured Figma export projects, their exported documents, node counts, and design system availability, and optional phase mappings.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -19,10 +22,11 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        phase,
         project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
         document: { type: 'string', description: 'Filter by document ID, name substring, or platform (web/android/ios/mobile).' },
         query: { type: 'string', description: 'Case-insensitive substring filter matching node name, path, or nodeId.' },
-        nodeId: { type: 'string', description: 'Scope results to a subtree rooted at this Figma node ID (e.g. "123:456" or "123-456").' },
+        nodeId: { type: 'string', description: 'Scope results to a subtree using a Figma node URL or ID (e.g. "123:456" or "123-456").' },
         depth: { type: 'number', description: 'Maximum relative tree depth to return (0 = root level only).' },
         limit: { type: 'number', description: 'Maximum nodes to return (default 200, max 1000).' },
         offset: { type: 'number', description: 'Pagination offset for tree nodes (default 0).' }
@@ -35,7 +39,7 @@ const TOOLS = [
     description: 'Read exported frame bounds for a project or a subtree.',
     inputSchema: {
       type: 'object',
-      properties: { project: { type: 'string' }, document: { type: 'string' }, scope: { type: 'string' }, offset: { type: 'integer', minimum: 0 } },
+      properties: { nodeId: phaseNode, phase, project: { type: 'string' }, document: { type: 'string' }, scope: { type: 'string' }, offset: { type: 'integer', minimum: 0 } },
       additionalProperties: false
     }
   },
@@ -45,8 +49,9 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        phase,
         project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
-        path_or_id: { type: 'string', description: 'Figma node ID (e.g. "123:456" or "123-456") or relative export path.' },
+        path_or_id: { type: 'string', description: 'Figma node ID, Figma URL with node-id, or relative export path.' },
         document: { type: 'string', description: 'Disambiguate document/platform when multiple documents contain the same node ID.' }
       },
       required: ['path_or_id'],
@@ -59,8 +64,9 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        phase,
         project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
-        path_or_id: { type: 'string', description: 'Figma node ID (e.g. "123:456" or "123-456") or relative export path.' },
+        path_or_id: { type: 'string', description: 'Figma node ID, Figma URL with node-id, or relative export path.' },
         document: { type: 'string', description: 'Disambiguate document/platform when multiple documents contain the same node ID.' },
         include_screenshot: {
           description: 'false (default, metadata only), "preview" (or true, JPEG <=1600px optimized for MCP), or "original" (raw PNG if under size limit, else preview).',
@@ -79,8 +85,9 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        phase,
         project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
-        path_or_id: { type: 'string', description: 'Frame Figma node ID (e.g. "123:456" or "123-456") or relative export path.' },
+        path_or_id: { type: 'string', description: 'Frame Figma node ID, Figma URL with node-id, or relative export path.' },
         document: { type: 'string', description: 'Disambiguate document/platform when multiple documents contain the same node ID.' },
         asset: { type: 'string', description: 'Asset filename (e.g. "assets/icon_1_2.svg" or "icon_1_2.svg") or asset nodeId from assets_manifest.json. Omit to list all assets in the frame.' },
         mode: { type: 'string', enum: ['auto', 'preview', 'original'], description: 'For raster images: "auto" (default, original if within size limit else preview), "preview" (compressed JPEG), or "original".' },
@@ -112,6 +119,8 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        nodeId: phaseNode,
+        phase,
         project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
         query: { type: 'string', description: 'Case-insensitive text to search for.' },
         scope: { type: 'string', enum: ['all', 'notes', 'specs'], description: 'Search flow_notes.md, spec.md, or both (default "all").' },
@@ -137,6 +146,8 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        nodeId: phaseNode,
+        phase,
         project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
         query: { type: 'string', description: 'Case-insensitive filter matching section id, title, headings, or summary.' },
         limit: { type: 'number', description: 'Maximum sections to return (default 200, max 500).' },
@@ -151,6 +162,8 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        nodeId: phaseNode,
+        phase,
         project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
         section: { type: 'string', description: 'Section id, file (e.g. "sections/04-...md"), index number, "INDEX.md", or "COMMENTS.md".' },
         max_chars: { type: 'number', description: 'Maximum characters to return (default 60000, max 200000).' }
@@ -165,6 +178,8 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        nodeId: phaseNode,
+        phase,
         project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
         asset: { type: 'string', description: 'Asset filename (e.g. "image1.png" or "../assets/image1.png").' },
         mode: { type: 'string', enum: ['auto', 'preview', 'original'], description: 'Image return mode (default "auto").' },
@@ -180,6 +195,8 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        nodeId: phaseNode,
+        phase,
         project: { type: 'string', description: 'Project name or ID (optional when only one project is configured).' },
         query: { type: 'string', description: 'Case-insensitive text to search for.' },
         limit: { type: 'number', description: 'Maximum matching sections to return (default 25, max 100).' }
@@ -235,6 +252,7 @@ function formatFrameResponse(frame) {
   const headerLines = [
     `# ${meta.name}`,
     `- Project: ${meta.project}`,
+    ...(meta.phase ? [`- Phase: ${meta.phase}`] : []),
     ...(meta.documentName ? [`- Document: ${meta.documentName} (${meta.platform})`] : []),
     ...(meta.nodeId ? [`- Node ID: ${meta.nodeId}`] : []),
     `- Path: ${meta.path}`,

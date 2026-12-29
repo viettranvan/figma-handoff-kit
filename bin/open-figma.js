@@ -1,3 +1,4 @@
+import { staleContext } from './sync-retry.js';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -394,35 +395,7 @@ async function openFigmaLinux(figmaUrl, { cdpPort = DEFAULT_CDP_PORT, userId = '
     await assertFigmaTabReadyViaCdp(cdp.send, { expectedUserId: userId });
     const pluginFrame = await launchPluginViaCdp(cdp.send, { initialDelayMs: wasRunning ? 0 : 3000 });
 
-    const bridgePort = Number(process.env.FIGMA_EXPORT_PORT || 3055);
-    const bridgeToken = readBridgeToken(bridgePort);
-    const waitEnableDeadline = Date.now() + 12000;
-    while (Date.now() < waitEnableDeadline) {
-      const res = await cdp.send('Runtime.evaluate', {
-        contextId: pluginFrame.contextId,
-        expression: `(() => {
-          const authBox = document.getElementById("bridge-auth");
-          const tokenInput = document.getElementById("bridge-token");
-          const connectBtn = document.getElementById("connect-bridge");
-          const tok = ${JSON.stringify(bridgeToken || '')};
-          if (authBox && !authBox.hidden && tok && tokenInput && connectBtn && tokenInput.value !== tok) {
-            tokenInput.value = tok;
-            tokenInput.dispatchEvent(new Event("input", { bubbles: true }));
-            connectBtn.click();
-            return { connecting: true };
-          }
-          const el = document.getElementById("allow-sync");
-          if (!el) return { missing: true };
-          if (el.disabled) return { disabled: true };
-          if (!el.checked) el.click();
-          return { checked: el.checked, cliState: document.getElementById("cli-state")?.textContent || "" };
-        })()`,
-        returnByValue: true
-      });
-      const v = res?.result?.value;
-      if (v?.checked) break;
-      await sleep(400);
-    }
+    await enablePluginSync(cdp.send, pluginFrame);
   } finally {
     cdp.close();
   }
@@ -535,4 +508,47 @@ export async function openFigma(project, { run = execute, foreground = false } =
     console.error('System Settings → Privacy & Security → Accessibility: allow the terminal hosting this CLI. Also approve Automation → System Events when prompted.');
     console.error('In Figma, use Quick Actions (⌘/) and run Figma Handoff Kit. Import the plugin first if missing.');
   }
+}
+
+
+export async function enablePluginSync(send, pluginFrame, findPlugin = findPluginAllowSyncFrame) {
+  const bridgePort = Number(process.env.FIGMA_EXPORT_PORT || 3055);
+  const bridgeToken = readBridgeToken(bridgePort);
+  const waitEnableDeadline = Date.now() + 12000;
+  while (Date.now() < waitEnableDeadline) {
+    if (!pluginFrame) {
+      pluginFrame = await findPlugin(send);
+      if (!pluginFrame) { await sleep(400); continue; }
+    }
+    const res = await send('Runtime.evaluate', {
+      contextId: pluginFrame.contextId,
+      expression: `(() => {
+        const authBox = document.getElementById("bridge-auth");
+        const tokenInput = document.getElementById("bridge-token");
+        const connectBtn = document.getElementById("connect-bridge");
+        const tok = ${JSON.stringify(bridgeToken || '')};
+        if (authBox && !authBox.hidden && tok && tokenInput && connectBtn && tokenInput.value !== tok) {
+          tokenInput.value = tok;
+          tokenInput.dispatchEvent(new Event("input", { bubbles: true }));
+          connectBtn.click();
+          return { connecting: true };
+        }
+        const el = document.getElementById("allow-sync");
+        if (!el) return { missing: true };
+        if (el.disabled) return { disabled: true };
+        if (!el.checked) el.click();
+        return { checked: el.checked, cliState: document.getElementById("cli-state")?.textContent || "" };
+      })()`,
+      returnByValue: true
+    }).catch(error => {
+      if (!staleContext.test(error.message)) throw error;
+      pluginFrame = null;
+      return null;
+    });
+    const v = res?.result?.value;
+    if (v?.missing) pluginFrame = null;
+    if (v?.checked) return;
+    await sleep(400);
+  }
+  throw new Error('Plugin handshake timed out while enabling CLI sync.');
 }
