@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.16
+
+- Select projects with `projects daily` and run sequential Figma exports with `sync --daily`. Preview the selection with `--dry-run`.
+- Add `auth status` and `auth recover` for Figma Linux Desktop with optional Firefox assistance on X11.
+- Check the expected account before each daily export, retry login failures once and prevent concurrent daily batches.
+
 ## 0.2.15
 
 - Add `srs status` and `srs sync` for SIT Phase 2 SharePoint batches delivered over SFTP.

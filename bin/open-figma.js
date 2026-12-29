@@ -27,7 +27,7 @@ function detectLinuxGuiEnv() {
   return env;
 }
 
-async function listCdpTargets(port = DEFAULT_CDP_PORT) {
+export async function listCdpTargets(port = DEFAULT_CDP_PORT) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1500) });
     if (!res.ok) return null;
@@ -37,9 +37,14 @@ async function listCdpTargets(port = DEFAULT_CDP_PORT) {
   }
 }
 
-async function cdpSession(wsUrl) {
+export async function cdpSession(wsUrl, signal) {
+  signal?.throwIfAborted();
   const ws = new WebSocket(wsUrl);
-  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('CDP WebSocket connection failed.')); });
+  signal?.addEventListener('abort', () => ws.close(), { once: true });
+  await new Promise((res, rej) => {
+    ws.onopen = res;
+    ws.onerror = ws.onclose = () => rej(new Error('CDP WebSocket connection failed.'));
+  });
   let id = 1;
   const send = (method, params = {}) => new Promise((res, rej) => {
     const reqId = id++;
@@ -47,9 +52,12 @@ async function cdpSession(wsUrl) {
       const msg = JSON.parse(ev.data);
       if (msg.id === reqId) {
         ws.removeEventListener('message', onMsg);
+        ws.removeEventListener('close', onClose);
         msg.error ? rej(new Error(msg.error.message)) : res(msg.result);
       }
     };
+    const onClose = () => rej(new Error('CDP connection closed.'));
+    ws.addEventListener('close', onClose, { once: true });
     ws.addEventListener('message', onMsg);
     ws.send(JSON.stringify({ id: reqId, method, params }));
   });
@@ -331,6 +339,15 @@ export async function assertFigmaTabReadyViaCdp(send, {
     await wait(pollIntervalMs);
   }
   return { loading: true };
+}
+
+export async function startFigmaDesktop() {
+  const child = spawn(FIGMA_LINUX_BIN, [], { env: detectLinuxGuiEnv(), detached: true, stdio: 'ignore' });
+  await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('spawn', resolve);
+  });
+  child.unref();
 }
 
 async function openFigmaLinux(figmaUrl, { cdpPort = DEFAULT_CDP_PORT, userId = '' } = {}) {
