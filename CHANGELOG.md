@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.15
+
+- Add `srs status` and `srs sync` for SIT Phase 2 SharePoint batches delivered over SFTP.
+- Verify Markdown and Figma screenshots before atomic publication on Linux. Support dry runs, unchanged batch detection and three backups.
+
 ## 0.2.14
 
 - Add read-only Figma discussions through `list_figma_comments` and the Browse Comments tab.

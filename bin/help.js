@@ -1,5 +1,5 @@
 export function help(command) {
-  const intro = 'Figma Handoff Kit — export Figma designs to a local project folder.\nRequires Node.js 20 or newer. No Python or cloud server required.\n';
+  const intro = 'Figma Handoff Kit — export Figma designs to a local project folder.\nRequires Node.js 20 or newer. Core Figma commands do not require Python or a cloud server.\n';
   const init = `USAGE
   figma-handoff init [--output-dir <relative-path>] [--url <Figma URL>] [--account <email-or-id>]
 
@@ -245,6 +245,18 @@ EXAMPLES
   figma-handoff readers revoke alice/old-vps
   figma-handoff readers lint
 `;
+  const srs = `USAGE
+  figma-handoff srs status [--root <project-dir>]
+  figma-handoff srs sync [--root <project-dir>] [--incoming <dir>]
+                         [--as-user <sftp-user>] [--dry-run]
+
+Process a complete Phase 2 SharePoint batch from an SFTP inbox.
+The root defaults to the current directory and must contain srs/ and
+figma/exports/. Incoming defaults to <root>/incoming. Use --as-user
+to read via sudo -n as the drop account. Dry runs rebuild and verify
+without publishing, pruning uploads or updating state.
+Requires Python 3.10+ and Pillow 9.1+ for sync; publishing requires Linux.
+`;
   const browse = `USAGE
   figma-handoff browse [--target <ssh-alias> | --host <host> | --local | --dir [label=]path] [options]
 
@@ -286,6 +298,7 @@ COMMANDS
   sync                Export once from Figma to local files (requires opt-in).
   mcp                 Start a read-only MCP stdio server for exported specs.
   connect             Connect to a team's shared export server over SSH MCP.
+  srs                 Verify and publish SRS batches or inspect sync state.
   browse              Open a local read-only web UI to browse team/local exports.
   readers             Manage read-only SSH keys on an export server (admin).
   help [command]      Show general or command-specific help.
@@ -323,5 +336,5 @@ MORE HELP
   figma-handoff browse --help
   figma-handoff readers --help
 `;
-  return intro + '\n' + (command === 'mcp' ? mcp : command === 'connect' ? connect : command === 'browse' ? browse : command === 'readers' ? readers : command === 'export' ? exportHelp : command === 'projects' ? projects : command === 'setup' ? setup : command === 'init' ? init : (command === 'start' || command === 'serve') ? serve : command === 'open' ? open : command === 'sync' ? sync : command === 'plugin' ? plugin : overview);
+  return intro + '\n' + (command === 'srs' ? srs : command === 'mcp' ? mcp : command === 'connect' ? connect : command === 'browse' ? browse : command === 'readers' ? readers : command === 'export' ? exportHelp : command === 'projects' ? projects : command === 'setup' ? setup : command === 'init' ? init : (command === 'start' || command === 'serve') ? serve : command === 'open' ? open : command === 'sync' ? sync : command === 'plugin' ? plugin : overview);
 }

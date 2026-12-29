@@ -574,3 +574,40 @@ asset encode are nested within extraction; do not add them to extraction again.
 CSS wait measures time on the critical path, not summed prefetched API time.
 Upload acknowledgment includes IPC, UI JSON encoding, HTTP and bridge file writes.
 Profiles also record actual consumer-variable resolutions and per-node cache hits.
+
+### Publish Phase 2 SRS batches from Power Automate
+
+The optional SRS worker uses Python 3.10+ and Pillow 9.1+ on Linux. Start
+with an existing normalized project containing `srs/manifest.json` and
+`figma/exports/export-manifest.json`. The project root defaults to the
+current directory. No SharePoint credentials are needed by this worker.
+
+```sh
+cd /srv/figma-exports/sap-phase2
+figma-handoff srs status
+figma-handoff srs sync --incoming /srv/srsdrop/incoming --as-user srsdrop --dry-run
+figma-handoff srs sync --incoming /srv/srsdrop/incoming --as-user srsdrop
+```
+
+Without `--as-user`, the current user reads the inbox (default
+`<root>/incoming`). With it, only the receiver runs via noninteractive
+sudo as the SFTP account. The worker expects the existing Power Automate
+flow to send a full Markdown snapshot with flat filenames of the form
+`<run>_<count>_Shared Documents~SRS~Phase_2~07_Membership_and_Keys~SIT_SRS_UC_MEM_01_v0.10.md`.
+Count includes archived files. The worker waits for all files and 25 seconds
+of inactivity. A count of 500 or more is rejected to avoid truncated listings.
+
+Schedule the last command with a systemd oneshot and timer (e.g. every two
+minutes). Set WorkingDirectory to the project root or pass `--root`.
+The scheduler and Power Automate flow are configured separately. Status
+reports the last processed batch, not the remote flow's health.
+
+The receiver excludes Archive and 00_My Keys, and removes older matching
+batches after three days. A dry run skips cleanup and rebuilds even a
+previously processed batch. Duplicate or missing UCs and missing Figma
+screenshots block publication. After refreshing Figma, retry a failed batch
+with the same command. Unchanged inputs skip generation. Successful updates
+exchange directories atomically on Linux (same filesystem required) and
+retain three prior releases under `sync/backup-*`. Reserve `sync/` for
+worker state and backups. The current naming convention and node mapping
+are specific to the SIT Phase 2 SRS.

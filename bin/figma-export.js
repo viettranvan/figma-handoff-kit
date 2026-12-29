@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { execFile, spawnSync } from 'node:child_process';
 import { resolve, dirname, relative, join } from 'node:path';
 import { ensurePortAvailable } from './port.js';
 import { addProject, bridgeAuthHeaders, chooseProject, registerProject, persistentBridgeToken, registryFile, removeBridgeSession, showProjects, writeBridgeSession } from './projects.js';
@@ -46,15 +47,20 @@ function findConfig() {
 }
 try {
   const command = args[0];
-  const commands = ['start', 'serve', 'plugin', 'sync', 'init', 'open', 'setup', 'projects', 'export', 'mcp', 'connect', 'readers', 'browse'];
+  const commands = ['start', 'serve', 'plugin', 'sync', 'init', 'open', 'setup', 'projects', 'export', 'mcp', 'connect', 'readers', 'browse', 'srs'];
   if (command === '--version') {
     if (args.length !== 1) throw new Error('Usage: figma-handoff --version');
     console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
   } else if (command === 'help') {
-    if (args.length > 2 || (args[1] && !commands.includes(args[1]))) throw new Error('Usage: figma-handoff help [start|serve|plugin|sync|init|open|setup|projects|export|mcp|connect|readers|browse]');
+    if (args.length > 2 || (args[1] && !commands.includes(args[1]))) throw new Error('Usage: figma-handoff help [start|serve|plugin|sync|init|open|setup|projects|export|mcp|connect|readers|browse|srs]');
     console.log(help(args[1]));
   } else if (!command || args.includes('--help') || args.includes('-h')) {
     console.log(help(command));
+  } else if (command === 'srs') {
+    const script = fileURLToPath(new URL('./srs/publish.py', import.meta.url));
+    const result = spawnSync('python3', ['-I', '-u', script, ...args.slice(1)], { stdio: 'inherit' });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
   } else if (command === 'mcp') {
     await runMcp(args.slice(1));
   } else if (command === 'connect') {
