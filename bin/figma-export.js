@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { execFile, spawnSync } from 'node:child_process';
 import { resolve, dirname, relative, join } from 'node:path';
+import { retrySync, pollJob } from './sync-retry.js';
 import { ensurePortAvailable } from './port.js';
 import { addProject, bridgeAuthHeaders, chooseProject, registerProject, persistentBridgeToken, registryFile, removeBridgeSession, showProjects, writeBridgeSession } from './projects.js';
 import { createBridge } from './bridge.js';
@@ -110,7 +111,18 @@ try {
     if (command === 'sync' && !addedProject) {
       project = await configureFigmaAccount(project, option('--account'), { forceSelect: args.includes('--select-account') });
     }
-    await syncProject(project, { command, target, profilePath, cssWarmup, platform, scale });
+    const options = { command, target, profilePath, cssWarmup, platform, scale };
+    if (command === 'export') {
+      await syncProject(project, options);
+    } else {
+      const authenticate = process.platform === 'linux' && project.figmaUserId && !args.includes('--background') && !args.includes('--no-auto')
+        ? async () => {
+            const { recoverAccount } = await import('./auth.js');
+            const result = await recoverAccount(String(project.figmaUserId), [project]);
+            if (result.status !== 'signed_in') throw new Error('Figma recovery failed: ' + result.status);
+          } : undefined;
+      await retrySync(attempt => syncProject(project, { ...options, attempt }), { authenticate });
+    }
   } else if (command === 'start' || command === 'serve' || command === 'open') {
     const configPath = findConfig();
     let project;
@@ -171,7 +183,7 @@ try {
   process.exitCode = 1;
 }
 
-async function syncProject(project, { command = 'sync', target, profilePath, cssWarmup, platform = 'web', scale = 2, daily = false }) {
+async function syncProject(project, { command = 'sync', target, profilePath, cssWarmup, platform = 'web', scale = 2, daily = false, attempt }) {
   const port = Number(process.env.FIGMA_EXPORT_PORT || 3055);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid bridge port.');
   // No default wall-clock limit: large files (hours) must finish. Optional FIGMA_EXPORT_TIMEOUT_MINUTES for CI.
@@ -193,6 +205,7 @@ async function syncProject(project, { command = 'sync', target, profilePath, css
     if (health.project_id !== project.projectId) throw new Error('Bridge is serving a different project. Run figma-handoff start --select first.');
     if (platform !== 'web' && !health.capabilities?.includes('platform-export-v1')) throw new Error('Restart the bridge with a version that supports platform export.');
     if (cssWarmup && !health.capabilities?.includes('css-warmup-v1')) throw new Error('Restart the bridge with a version that supports CSS warmup.');
+    if (attempt) attempt.canRestart = false;
     const response = await fetch(base+'/sync/start', {method:'POST',headers:headers({'Content-Type':'application/json'}),body:JSON.stringify({project_id:project.projectId,...(cssWarmup ? {cssDuringScreenshot:true} : {}),...(platform !== 'web' ? {platform} : {}),...(target ? {target,scale,force:args.includes('--force'),allowPairedFile:pairedFileAccess(project,target,prepared.status,args.includes('--paired-file'))} : {})}),signal:AbortSignal.timeout(3000)});
     const started = await response.json();
     if (!response.ok) throw new Error(started.error || 'Start failed; update bridge and plugin.');
@@ -204,9 +217,16 @@ async function syncProject(project, { command = 'sync', target, profilePath, css
     const exportStartedAt = Date.now();
     while (Date.now() < deadline) {
       await new Promise(resolve=>setTimeout(resolve,1000));
-      const status = await fetch(base+'/sync/status',{headers:headers(), signal:AbortSignal.timeout(3000)}).then(r=>r.json());
-      if (status.job?.id !== started.id) throw new Error('Sync session changed');
-      if(status.job.state==='error') throw new Error(status.job.error);
+      const read = async () => {
+        const response = await fetch(base + '/sync/status', { headers: headers(), signal: AbortSignal.timeout(3000) });
+        if (!response.ok) throw new Error('Bridge rejected status check (HTTP ' + response.status + ').');
+        return response.json();
+      };
+      const status = await pollJob(read, started.id, deadline);
+      if (status.job.state === 'error') {
+        if (attempt) attempt.canRestart = true;
+        throw new Error(status.job.error);
+      }
       if(status.job.state==='done') {
         if (profilePath) {
           if (!status.job.profile) throw new Error('Export completed but plugin supplied no phase timings; reopen the updated plugin.');
@@ -217,7 +237,6 @@ async function syncProject(project, { command = 'sync', target, profilePath, css
         break;
       }
       // A busy/background Figma can delay heartbeats while its export is still running.
-      if(!status.connected && status.job.state !== 'running') throw new Error('Plugin disconnected; reopen it before retrying.');
       if (Number.isFinite(deadline) && Date.now() + 1000 >= deadline) throw new Error('Sync timed out; inspect the plugin before retrying.');
     }
   } finally { await prepared?.close(); }

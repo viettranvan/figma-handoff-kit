@@ -681,3 +681,61 @@ chooser and Firefox System Handler prompt on the tested 1405×903 layout.
 UI, scaling or focus changes can prevent recovery or misdirect clicks.
 It leaves permanent protocol permissions unchanged. MFA, expired Firefox
 sessions and unexpected prompts require manual attention.
+
+### Sync retries
+
+Manual and daily sync rediscover stale plugin contexts before restarting.
+Transient launch, bridge and terminal plugin errors allow up to three retries
+after 5, 15 and 30 seconds. A login error can trigger one Desktop recovery
+within that budget on Linux with a configured account. Background and
+`--no-auto` runs do not initiate browser recovery.
+
+After dispatch, a failed status request retries the same job. A lost start
+response, changed job ID or local timeout does not resubmit the export:
+the plugin may still be running. A missing heartbeat alone is tolerated for
+running jobs. Use `FIGMA_EXPORT_TIMEOUT_MINUTES` to bound the wait.
+
+### Multiple SRS sets on one Figma export
+
+Register the Figma file once for daily sync. In the MCP JSON config, give each
+phase its own page IDs and optional normalized SRS directory. Relative paths
+resolve from the config file. For example:
+
+```json
+{
+  "projects": [{
+    "name": "scb",
+    "dir": "./scb/export",
+    "srsDir": "./scb/srs",
+    "sharedPageIds": ["666:1164"],
+    "phases": {
+      "phase-1": { "pageIds": ["662:1485"], "srsDir": "./scb/srs" },
+      "phase-2": { "pageIds": ["12652:277577"] }
+    }
+  }]
+}
+```
+
+Use `list_projects` to discover mappings. Pass `{"project":"scb","phase":"phase-2"}`
+to `list_tree` or `list_srs`. Tree, bounds, frames, assets, flow notes, spec
+search and all SRS tools accept an explicit phase. Shared pages are included
+in every phase. Design system and comments remain file-wide. Without a phase
+the full export and top-level SRS remain available. This is a query filter,
+not an access control boundary.
+
+A phase without its own SRS returns `hasSrs: false` from `list_srs`.
+Once its documents are ready, add the phase's `srsDir` pointing to an
+existing normalized directory and reconnect MCP. No Figma re-export is needed.
+
+### Resolve a phase from a Figma node
+
+For projects with phase mappings, pass a node ID (`123:456` or `123-456`)
+or a Figma design URL with `node-id`. URLs require a matching project
+`figmaFileKey`. Use `path_or_id` for frame, asset and notes tools. These
+tools and `list_tree` return the inferred phase when the target is unique.
+
+Pass `nodeId` to each SRS tool, `search_specs` or `list_canvas_bounds`
+to select a phase. For example, `list_srs({"project":"scb","nodeId":"12652:277577"})`
+selects Phase 2. These calls are stateless. Shared, unknown or ambiguous
+nodes require an explicit phase. An explicit `phase` overrides inference.
+A mapped phase without SRS never inherits the project's default documents.

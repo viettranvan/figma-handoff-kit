@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.17
+
+- Add automatic retry for manual `sync` and `sync --daily` (`bin/sync-retry.js`): recover lost CDP plugin contexts, retry transient launch and bridge errors with `5s → 15s → 30s` backoff, avoid duplicate `/sync/start` dispatches when an export may still be running, and fail fast on configuration or permission errors.
+- Add multi-SRS phase mappings and page filtering (`phases`, `sharedPageIds`, optional `phase` parameter) across MCP tools (`bin/mcp-store.js`, `bin/mcp.js`) so shared Figma exports can separate phases and SRS sets cleanly.
+- Auto-detect phase from Figma `nodeId` or design URL (`figmaFileKey` validated) across MCP frame, spec, canvas bounds, and SRS tools, requiring explicit `phase` for shared or ambiguous nodes and never falling back to default SRS when a mapped phase has none.
+
 ## 0.2.16
 
 - Select projects with `projects daily` and run sequential Figma exports with `sync --daily`. Preview the selection with `--dry-run`.

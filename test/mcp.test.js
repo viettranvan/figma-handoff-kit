@@ -651,3 +651,50 @@ test('MCP srsDir supports list_srs, get_srs_section, get_srs_asset, and search_s
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('explicit phases isolate Figma paths and SRS with shared pages and no fallback', t => {
+  const root = mkdtempSync(join(tmpdir(), 'scb-phases-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const configPath = join(root, 'mcp.json');
+  const nodes = {};
+  for (const n of [1, 2, 3]) {
+    const path = 'doc/page' + n;
+    nodes[n + ':1'] = { path, nodeType: 'PAGE' };
+    nodes[n + ':2'] = { path: path + '/frame', parentId: n + ':1', nodeType: 'FRAME' };
+    mkdirSync(join(root, path, 'frame'), { recursive: true });
+    writeFileSync(join(root, path, 'frame/spec.md'), 'frame ' + n);
+    mkdirSync(join(root, 'srs' + n, 'sections'), { recursive: true });
+    writeFileSync(join(root, 'srs' + n, 'sections/doc.md'), '# Requirement ' + n);
+  }
+  writeFileSync(join(root, 'export-manifest.json'), JSON.stringify({ documents: { doc: { nodes } } }));
+  const config = { dir: '.', figmaFileKey: 'Example', srsDir: 'srs1', sharedPageIds: ['3:1'], phases: {
+    one: { pageIds: ['1:1'], srsDir: 'srs1' }, two: { pageIds: ['2-1'], srsDir: 'srs2' },
+    pending: { pageIds: ['2:1'] }
+  } };
+  for (const projects of [[{ name: 'scb', ...config }], { scb: config }]) {
+    writeFileSync(configPath, JSON.stringify({ projects }));
+    const store = createMcpStore({ projects: loadMcpProjects({ configPath }) });
+    const url = 'https://www.figma.com/design/Example/SCB?node-id=1-2';
+    assert.equal(store.listTree({ nodeId: url }).phase, 'one');
+    assert.equal(store.getFrame({ path_or_id: '1:2' }).metadata.phase, 'one');
+    assert.equal(store.getFlowNotes({ path_or_id: url }).phase, 'one');
+    assert.equal(store.listCanvasBounds({ nodeId: '1-2' }).phase, 'one');
+    assert.equal(store.searchSpecs({ nodeId: '1:2', query: 'frame' }).phase, 'one');
+    assert.equal(store.getSrsSection({ nodeId: url, section: '1' }).phase, 'one');
+    assert.equal(store.listSrs({ nodeId: '1-1', phase: 'pending' }).hasSrs, false);
+    assert.equal(store.getFrame({ path_or_id: '3:2' }).metadata.phase, undefined);
+    for (const nodeId of ['2:2', '3:2', '4:2']) {
+      assert.throws(() => store.listSrs({ nodeId }), /unique phase/);
+    }
+    assert.throws(() => store.listSrs({ nodeId: url.replace('Example', 'Other') }), /file key/);
+    assert.equal(store.listSrs({ nodeId: '3:2', phase: 'two' }).phase, 'two');
+    assert.equal(store.listProjects()[0].phases.pending.hasSrs, false);
+    assert.equal(store.listTree().totalMatched, 6);
+    assert.deepEqual(store.listTree({ phase: 'two' }).nodes.map(n => n.nodeId).sort(), ['2:1','2:2','3:1','3:2']);
+    assert.throws(() => store.getFrame({ phase: 'two', path_or_id: 'doc/page1/frame' }), /not found/);
+    assert.throws(() => store.listTree({ phase: 'bad' }), /Unknown phase/);
+    assert.equal(store.listSrs({ phase: 'pending' }).hasSrs, false);
+    assert.match(store.getSrsSection({ section: '1', phase: 'two' }).content, /Requirement 2/);
+    assert.match(store.getSrsSection({ section: '1' }).content, /Requirement 1/);
+  }
+});
